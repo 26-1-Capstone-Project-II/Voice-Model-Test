@@ -1,0 +1,220 @@
+"""
+v2 평가 지표 단위 테스트 (v2_metrics.py)
+========================================
+손으로 만든 예제로 두 층 자모 열, 편집 거리, 보존·은폐·오인식 판정, CTC 출력 매핑을 확인한다.
+torch·numpy 없이 돈다(편집 PC 에서도 실행 가능).
+
+실행:  python test_v2_metrics.py      (또는 python -m pytest test_v2_metrics.py)
+"""
+
+import unittest
+
+import v2_metrics as M
+
+P, C_, X = M.PRESERVED, M.CONCEALED, M.MISRECOGNIZED
+
+
+def verdicts(canonical, asheard, hyp, layer="l2", merge=None):
+    """음절 문자열 세 개 → 자리별 판정 리스트."""
+    if layer == "l2":
+        tok = M.l2_tokens
+    else:
+        tok = lambda s: M.l1_tokens(s, merge)  # noqa: E731
+    return [s["verdict"] for s in M.classify_sites(tok(canonical), tok(asheard), tok(hyp))]
+
+
+class TestTokenLayers(unittest.TestCase):
+    def test_l2_tokens(self):
+        self.assertEqual(M.l2_tokens("먹어"), ["ㅁ", "ㅓ", "_ㄱ", "ㅇ", "ㅓ"])
+        self.assertEqual(M.l2_tokens("머거"), ["ㅁ", "ㅓ", "ㄱ", "ㅓ"])
+        self.assertEqual(M.l2_tokens("닭"), ["ㄷ", "ㅏ", "_ㄺ"])        # 겹받침은 한 토큰
+
+    def test_l1_makes_liaison_equal(self):
+        # 위치 없는 층에서는 '먹어'와 '머거'가 같아진다 (요약에 적는 성질)
+        self.assertEqual(M.l1_tokens("먹어"), M.l1_tokens("머거"))
+        self.assertEqual(M.l1_tokens("먹어"), ["ㅁ", "ㅓ", "ㄱ", "ㅓ"])
+        self.assertNotEqual(M.l2_tokens("먹어"), M.l2_tokens("머거"))
+
+    def test_l1_drops_onset_ieung_keeps_coda_ieung(self):
+        self.assertEqual(M.l1_tokens("아", {}), ["ㅏ"])
+        self.assertEqual(M.l1_tokens("앙", {}), ["ㅏ", "ㅇ"])
+
+    def test_l1_splits_compound_coda(self):
+        self.assertEqual(M.l1_tokens("닭", {}), ["ㄷ", "ㅏ", "ㄹ", "ㄱ"])
+        self.assertEqual(M.l1_tokens("값", {}), ["ㄱ", "ㅏ", "ㅂ", "ㅅ"])
+        self.assertEqual(M.l1_tokens("있", {}), ["ㅣ", "ㅆ"])           # 쌍받침은 그대로
+
+    def test_l1_merge(self):
+        self.assertEqual(M.l1_tokens("개"), M.l1_tokens("게"))          # 기본 병합 ㅐ→ㅔ
+        self.assertEqual(M.l1_tokens("외"), ["ㅞ"])
+        self.assertEqual(M.l1_tokens("왜"), ["ㅞ"])
+        self.assertEqual(M.l1_tokens("외", {}), ["ㅚ"])                 # 병합 끔
+        self.assertNotEqual(M.l1_tokens("개", {}), M.l1_tokens("게", {}))
+
+    def test_parse_merge(self):
+        self.assertEqual(M.parse_merge("ㅔ=ㅐ,ㅞ=ㅙ=ㅚ"), {"ㅐ": "ㅔ", "ㅙ": "ㅞ", "ㅚ": "ㅞ"})
+        self.assertEqual(M.parse_merge(""), {})
+        with self.assertRaises(ValueError):
+            M.parse_merge("a=b")
+
+    def test_normalization(self):
+        self.assertEqual(M.hangul_syllables("가, 나 3!"), ["가", "나"])
+        self.assertEqual(M.count_nonhangul("가, 나 3!"), 3)
+        # 조합형 자모 시퀀스는 NFC 로 음절이 된다
+        self.assertEqual(M.hangul_syllables("가"), ["가"])
+
+
+class TestEditDistance(unittest.TestCase):
+    def test_values(self):
+        self.assertEqual(M.edit_distance(list("가치"), list("가티")), 1)
+        self.assertEqual(M.edit_distance(list("가치"), list("")), 2)
+        self.assertEqual(M.edit_distance(list(""), list("가")), 1)
+        self.assertEqual(M.edit_distance(list("kitten"), list("sitting")), 3)
+        self.assertEqual(M.edit_distance(M.l2_tokens("먹어"), M.l2_tokens("머거")), 2)
+
+    def test_align_matches_distance(self):
+        for a, b in [("kitten", "sitting"), ("가나다라", "가다라마"), ("", "abc"), ("abc", "")]:
+            ops = M.align(list(a), list(b))
+            cost = sum(op != "eq" for op, _, _ in ops)
+            self.assertEqual(cost, M.edit_distance(list(a), list(b)), (a, b))
+            # 정렬을 따라가면 양쪽 열이 그대로 복원된다
+            self.assertEqual("".join(a[i] for op, i, _ in ops if op != "ins"), a)
+            self.assertEqual("".join(b[j] for op, _, j in ops if op != "del"), b)
+
+
+class TestPreservation(unittest.TestCase):
+    """기대 '가치', 들린 대로 '가티' (ㅊ→ㅌ 대치 한 자리)."""
+
+    def check(self, hyp, expected):
+        for layer in ("l2", "l1"):
+            self.assertEqual(verdicts("가치", "가티", hyp, layer), [expected], (hyp, layer))
+
+    def test_concealed(self):
+        self.check("가치", C_)
+
+    def test_preserved(self):
+        self.check("가티", P)
+
+    def test_misrecognized(self):
+        self.check("가피", X)
+
+    def test_syllable_dropped(self):
+        self.check("가", X)              # 그 음절이 출력에서 빠짐
+        self.check("", X)                # 출력 전체가 빔
+
+    def test_prefix_insertion(self):
+        self.check("아가티", P)           # 앞에 글자가 끼어듦 — 그 자리 판정은 그대로
+        self.check("아가치", C_)
+        self.check("나가티", P)
+
+    def test_insertion_right_before_site(self):
+        self.check("가으티", P)           # 자리 바로 앞에 낀 음절은 오류율에서 센다
+        self.check("가으치", C_)
+
+    def test_suffix_insertion(self):
+        self.check("가티아", P)
+        self.check("가치아", C_)
+
+    def test_no_sites_when_canonical_equals_asheard(self):
+        self.assertEqual(verdicts("가치", "가치", "가티"), [])
+
+
+class TestDeletionAndInsertionSites(unittest.TestCase):
+    def test_coda_deleted_in_speech(self):
+        # 기대 '밥', 들린 대로 '바' (종성 탈락)
+        for layer in ("l2", "l1"):
+            self.assertEqual(verdicts("밥", "바", "밥", layer), [C_], layer)
+            self.assertEqual(verdicts("밥", "바", "바", layer), [P], layer)
+            self.assertEqual(verdicts("밥", "바", "밤", layer), [X], layer)
+            # 출력이 비면 "종성이 없다"를 보존으로 세지 않는다 (양옆 기준 토큰이 없음)
+            self.assertEqual(verdicts("밥", "바", "", layer), [X], layer)
+
+    def test_coda_added_in_speech(self):
+        # 기대 '가', 들린 대로 '각' (종성 첨가)
+        for layer in ("l2", "l1"):
+            self.assertEqual(verdicts("가", "각", "각", layer), [P], layer)
+            self.assertEqual(verdicts("가", "각", "가", layer), [C_], layer)
+            self.assertEqual(verdicts("가", "각", "간", layer), [X], layer)
+            self.assertEqual(verdicts("가", "각", "", layer), [X], layer)
+
+    def test_syllable_deleted_in_speech(self):
+        # 기대 '머글까', 들린 대로 '머까' (음절 탈락)
+        self.assertEqual(verdicts("머글까", "머까", "머글까"), [C_])
+        self.assertEqual(verdicts("머글까", "머까", "머까"), [P])
+        self.assertEqual(verdicts("머글까", "머까", "머그까"), [X])
+
+    def test_repeated_tokens_same_tie_break(self):
+        # L1 에서 '각가' vs '가가' 는 어느 ㄱ 이 빠졌는지 동률이다.
+        # R 을 축으로 같은 규칙으로 정렬하므로 H=C 면 은폐, H=R 이면 보존으로 나와야 한다.
+        self.assertEqual(verdicts("각가", "가가", "각가", "l1"), [C_])
+        self.assertEqual(verdicts("각가", "가가", "가가", "l1"), [P])
+        self.assertEqual(verdicts("가가가", "가가", "가가가", "l1"), [C_])
+
+    def test_adjacent_changes_form_one_site(self):
+        # 기대 '가치', 들린 대로 '가투' — ㅊ→ㅌ, ㅣ→ㅜ 가 이어져 한 자리
+        self.assertEqual(verdicts("가치", "가투", "가투"), [P])
+        self.assertEqual(verdicts("가치", "가투", "가치"), [C_])
+        self.assertEqual(verdicts("가치", "가투", "가티"), [X])
+
+    def test_two_sites_mixed(self):
+        # 기대 '외출', 들린 대로 '애츨' (계획서 C2 예시) — 자리 두 개
+        for layer in ("l2", "l1"):
+            self.assertEqual(verdicts("외출", "애츨", "외츨", layer), [C_, P], layer)
+            self.assertEqual(verdicts("외출", "애츨", "애출", layer), [P, C_], layer)
+            self.assertEqual(verdicts("외출", "애츨", "애츨", layer), [P, P], layer)
+
+    def test_l1_hides_liaison_site(self):
+        # 기대 '머거'(연음), 들린 대로 '먹어'(끊어 읽기): L2 에는 자리가 있고 L1 에는 없다
+        self.assertTrue(verdicts("머거", "먹어", "머거", "l2"))
+        self.assertEqual(verdicts("머거", "먹어", "머거", "l1"), [])
+
+    def test_site_fields_and_counts(self):
+        sites = M.classify_sites(M.l2_tokens("가치"), M.l2_tokens("가티"), M.l2_tokens("가피"))
+        self.assertEqual(sites, [{"r_pos": 2, "C": "ㅊ", "R": "ㅌ", "H": "ㅍ", "verdict": X}])
+        agg = M.site_counts([sites, [], sites])
+        self.assertEqual((agg["n_sites"], agg["n_utts"], agg[X]), (2, 2, 2))
+        self.assertEqual(agg["misrecognized_rate"], 1.0)
+        self.assertIsNone(M.site_counts([[]])["preserved_rate"])
+
+
+class TestCtcTokenMaps(unittest.TestCase):
+    # slplab-mfa vocab.json (리비전 e26ff9d) 의 음소 기호 40개
+    MFA_VOCAB = ["A", "B", "BB", "CHh", "D", "DD", "E", "EO", "EU", "G", "GG", "H", "I", "J",
+                 "JJ", "Kh", "L", "M", "N", "NG", "O", "Ph", "R", "S", "SS", "Th", "U", "euI",
+                 "iA", "iE", "iEO", "iO", "iU", "k", "oA", "oE", "p", "t", "uEO", "uI"]
+
+    def test_mfa_vocab_fully_mapped(self):
+        _, unmapped = M.mfa_to_compat(self.MFA_VOCAB + ["|", "[PAD]", "[UNK]"])
+        self.assertEqual(unmapped, [])
+
+    def test_mfa_sequences(self):
+        def l1(seq):
+            return M.l1_from_jamo(M.mfa_to_compat(seq)[0])
+        self.assertEqual(l1(["G", "A", "CHh", "I"]), M.l1_tokens("가치"))
+        self.assertEqual(l1(["B", "A", "p", "|"]), M.l1_tokens("밥"))
+        self.assertEqual(l1(["oE", "CHh", "U", "L"]), M.l1_tokens("외출"))
+        self.assertEqual(l1(["E"]), M.l1_tokens("애"))
+        self.assertEqual(l1(["E"]), M.l1_tokens("에"))
+        self.assertEqual(l1(["M", "EO", "G", "EO"]), M.l1_tokens("먹어"))
+
+    def test_jamo_vocab_conjoining_all_mapped(self):
+        conj = ([chr(c) for c in range(0x1100, 0x1113) if c != 0x110B]
+                + [chr(c) for c in range(0x1161, 0x1176)]
+                + [chr(c) for c in range(0x11A8, 0x11C3)])
+        out, unmapped = M.ctc_jamo_to_compat(conj)
+        self.assertEqual(unmapped, [])
+        self.assertEqual(len(out), len(conj))
+        self.assertEqual(M.ctc_jamo_to_compat(["ᄋ"]), ([], []))   # 초성 ㅇ 은 뺀다
+
+    def test_jamo_sequences(self):
+        def l1(seq):
+            return M.l1_from_jamo(M.ctc_jamo_to_compat(seq)[0])
+        self.assertEqual(l1(["ㅕ", "ㄱ", "ㅣ"]), M.l1_tokens("여기"))           # 모델 카드 예시 형식
+        self.assertEqual(l1(["ᄀ", "ᅡ", "ᆨ"]), M.l1_tokens("각"))  # 첫가끝 섞임
+        self.assertEqual(l1(["ㄷ", "ㅏ", "ㄺ"]), M.l1_tokens("닭"))
+        self.assertEqual(l1(["|", "<pad>", "<unk>", "<s>", "</s>"]), [])
+        self.assertEqual(M.ctc_jamo_to_compat(["ㄱ", "x"]), (["ㄱ"], ["x"]))
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

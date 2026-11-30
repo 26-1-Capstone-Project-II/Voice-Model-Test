@@ -166,3 +166,17 @@ PYTHONNOUSERSITE=1 CUDA_VISIBLE_DEVICES=0 python bench_train_memory.py \
     --json_dir ~/mingly_workspace/Voice-Model-Test/zeroth_dataset --apply_g2p
 # → results_v2/env_bench/<시각>/summary.md, cuDNN 진단 포함
 ```
+
+### 실행 (Phase 1 — 평가 도구·기준선)
+
+지표 정의(L1/L2 자모, 보존·은폐·오인식)·매니페스트 규약·서버 절차 전문: `docs/model-v2-eval.md`.
+모든 v2 학습의 합격 판정은 이 도구로 같은 시험셋에서 현행·공개 모델과 비교한다.
+
+```bash
+python test_v2_metrics.py            # 지표 단위 테스트 (torch 불필요, 편집 PC 에서도 가능)
+# (서버) T1 매니페스트 → 기준선. 시험셋은 data_v2/testsets/<ID>.jsonl, 없으면 건너뜀
+python make_testset_t1.py --require_g2pk --zeroth_dir ~/mingly_workspace/Voice-Model-Test/zeroth_dataset
+PYTHONNOUSERSITE=1 CUDA_VISIBLE_DEVICES=0 python eval_v2.py \
+    --model_path current=$HOME/mingly_workspace/Voice-Model-Test/best_model_vocab_e/best
+# → results_v2/eval/<날짜>/summary.md · 새 체크포인트: --models current,v2a --model_path v2a=<경로>
+```
