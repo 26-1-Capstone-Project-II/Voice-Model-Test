@@ -216,5 +216,53 @@ class TestCtcTokenMaps(unittest.TestCase):
         self.assertEqual(M.ctc_jamo_to_compat(["ㄱ", "x"]), (["ㄱ"], ["x"]))
 
 
+def _no_row(hyp, lp):
+    """eval_v2.run_noise_only 의 음절 출력 행과 같은 모양 (n_out = 공백 뺀 원문 길이)."""
+    return {"hyp": hyp, "n_out": len("".join(hyp.split())), "avg_logprob": lp}
+
+
+class TestNoiseOnly(unittest.TestCase):
+    # 서버 기준선(20261130) current 의 noise-only 50클립 출력 분포. avgLogProb 는 손으로 정한 값.
+    ROWS = ([_no_row(".", -0.3)] * 30 + [_no_row("아", -0.5)] * 16 + [_no_row("응.", -1.0)] * 2
+            + [_no_row("뭐", -0.9), _no_row("모르게써.", -0.7)])
+
+    def test_server_distribution(self):
+        s = M.noise_only_stats(self.ROWS, "syllable", -0.8)
+        self.assertEqual(s["n"], 50)
+        self.assertEqual(s["n_halluc"], 20)                       # 아 16 + 응. 2 + 뭐 + 모르게써.
+        self.assertAlmostEqual(s["halluc_rate"], 0.40)
+        self.assertAlmostEqual(s["halluc_rate_legacy"], 0.06)     # 서버 요약의 구 정의 값과 같다
+        self.assertAlmostEqual(s["avg_logprob_when_halluc"], -11.6 / 20)
+        self.assertAlmostEqual(s["margin"], -0.8 + 11.6 / 20)
+        self.assertAlmostEqual(s["gate_pass_rate"], 17 / 20)      # 아 16 + 모르게써. (≥ -0.8)
+        self.assertAlmostEqual(s["app_exposed_rate"], 17 / 50)
+        self.assertEqual(s["top_outputs"][:2], [[".", 30], ["아", 16]])
+
+    def test_punctuation_only_is_not_hallucination(self):
+        s = M.noise_only_stats([_no_row(".", -0.1), _no_row("…", -0.1), _no_row("", None),
+                                _no_row("♪", -0.1)], "syllable", -0.8)
+        self.assertEqual(s["n_halluc"], 0)
+        self.assertIsNone(s["avg_logprob_when_halluc"])
+        self.assertEqual(s["app_exposed_rate"], 0)
+
+    def test_any_letter_counts(self):
+        # 앱 화면에 뜨는 글자면 한글이 아니어도 환각이다 (Whisper 원본의 영문·숫자 출력)
+        for hyp in ("아", "Thank you.", "1", "ㅋ"):
+            self.assertEqual(M.noise_only_stats([_no_row(hyp, -0.5)], "syllable", -0.8)["n_halluc"], 1, hyp)
+
+    def test_gate_boundary(self):
+        s = M.noise_only_stats([_no_row("아", -0.8), _no_row("어", -0.81)], "syllable", -0.8)
+        self.assertAlmostEqual(s["gate_pass_rate"], 0.5)          # floor 와 같으면 통과
+
+    def test_ctc_uses_mapped_jamo_count(self):
+        rows = [{"hyp": "ㅏ", "n_out": 1, "avg_logprob": None},
+                {"hyp": "ㄱ ㅏ", "n_out": 2, "avg_logprob": None},
+                {"hyp": "|", "n_out": 0, "avg_logprob": None}]
+        s = M.noise_only_stats(rows, "jamo", -0.8)
+        self.assertEqual(s["n_halluc"], 2)
+        self.assertAlmostEqual(s["halluc_rate_legacy"], 1 / 3)
+        self.assertNotIn("margin", s)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

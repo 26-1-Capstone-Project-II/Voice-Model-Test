@@ -498,15 +498,8 @@ def run_noise_only(adapter, ctx):
 
 
 def aggregate_noise_only(rows, kind, floor):
-    hall = [r for r in rows if r["n_out"] >= 2]
-    agg = {"n": len(rows), "halluc_rate": len(hall) / len(rows) if rows else None}
-    if kind == "syllable":
-        lps = [r["avg_logprob"] for r in hall if r["avg_logprob"] is not None]
-        mean = _mean(lps)
-        agg.update(avg_logprob_when_halluc=mean, confidence_floor=floor,
-                   margin=(floor - mean) if mean is not None else None,
-                   gate_pass_rate=(sum(lp >= floor for lp in lps) / len(lps)) if lps else None)
-    return agg
+    """환각 정의·앱 노출은 v2_metrics.noise_only_stats (단위 테스트 있음)."""
+    return M.noise_only_stats(rows, kind, floor)
 
 
 # ────────────────────────────────────────────
@@ -597,6 +590,9 @@ def write_summary(path, res):
     L = [f"# v2 평가 결과 — {run['run_name']}\n"]
     L.append(f"- 실행: {run['started']} ~ {run.get('finished') or '(진행 중)'}"
              + (f" · {run['elapsed_min']:.0f}분" if run.get("elapsed_min") else ""))
+    for p in run.get("previous", []):
+        L.append(f"- 이전 실행(`--resume` 으로 이어 받음, 끝난 조건은 그때의 `rows/` 를 다시 집계): "
+                 f"{p.get('started')} ~ {p.get('finished') or '(중단)'} · 코드 `{p.get('git_commit')}`")
     env = run.get("env", {})
     dirty = env.get("git_dirty_files") or []
     dirty_note = ""
@@ -690,22 +686,36 @@ def write_summary(path, res):
     no = res.get("noise_only", {})
     if no:
         L.append(f"\n## noise-only 환각과 앱 confidenceFloor ({run['confidence_floor']})\n")
-        L.append(f"MUSAN 소음만 {run['noise_only_sec']:g}초 넣었을 때. 환각 = 출력 2글자(자모) 이상. "
+        L.append(f"MUSAN 소음만 {run['noise_only_sec']:g}초 넣었을 때. **환각 = 글자를 하나라도 낸 클립**"
+                 "(음절 출력은 한글·영문·숫자 1자 이상, CTC 는 자모 1개 이상. '.' 같은 구두점만 낸 클립은 제외). "
                  "마진 = floor − 환각 시 평균 avgLogProb (클수록 앱 게이트가 잘 거른다). "
-                 "게이트 통과 = 환각 중 avgLogProb ≥ floor 인 비율.\n")
-        L.append("| 모델 | 클립 | 환각률 | 환각 시 avgLogProb | 마진 | 게이트 통과 |")
-        L.append("|---|---:|---:|---:|---:|---:|")
+                 "게이트 통과 = 환각 중 avgLogProb ≥ floor 인 비율. "
+                 "**앱 노출 = 환각이면서 게이트를 통과한 클립 ÷ 전체** (앱 화면에 뜨는 비율). "
+                 "구 정의 = 구두점 포함 2글자 이상(`diagnose_farfield_baseline.py`·Phase 0 와 비교용).\n")
+        L.append("| 모델 | 클립 | 환각률 | 환각 시 avgLogProb | 마진 | 게이트 통과 | 앱 노출 | 구 정의 환각률 |")
+        L.append("|---|---:|---:|---:|---:|---:|---:|---:|")
+        tops_no = []
         for m in mnames:
             x = no.get(m)
             if x is None:
                 continue
             if x.get("status") == "실패":
-                L.append(f"| {m} | 실패: {x['reason']} | | | | |")
+                L.append(f"| {m} | 실패: {x['reason']} | | | | | | |")
                 continue
+            syl_m = "margin" in x
             L.append(f"| {m} | {x['n']} | {_f(x['halluc_rate'], True)} | "
-                     f"{_f(x.get('avg_logprob_when_halluc')) if 'margin' in x else '해당 없음(CTC)'} | "
-                     f"{_f(x.get('margin')) if 'margin' in x else '—'} | "
-                     f"{_f(x.get('gate_pass_rate'), True) if 'margin' in x else '—'} |")
+                     f"{_f(x.get('avg_logprob_when_halluc')) if syl_m else '해당 없음(CTC)'} | "
+                     f"{_f(x.get('margin')) if syl_m else '—'} | "
+                     f"{_f(x.get('gate_pass_rate'), True) if syl_m else '—'} | "
+                     f"{_f(x.get('app_exposed_rate'), True) if syl_m else '—'} | "
+                     f"{_f(x.get('halluc_rate_legacy'), True)} |")
+            if x.get("top_outputs"):
+                shown = " · ".join(f"`{(h[:20] + '…') if len(h) > 20 else h}` {c}" if h else f"(빈 출력) {c}"
+                                   for h, c in x["top_outputs"])
+                tops_no.append(f"- **{m}**: {shown}")
+        if tops_no:
+            L.append("\n자주 나온 출력 (클립 수):\n")
+            L.extend(tops_no)
 
     fails = res.get("failures", [])
     L.append("\n## 실패·건너뜀\n")
@@ -868,6 +878,11 @@ def main():
         "models": {}, "testsets": tinfo, "evals": {}, "noise_only": {}, "top_errors": {},
         "failures": [],
     }
+    if prev:
+        pr = prev.get("run", {})
+        res["run"]["previous"] = pr.get("previous", []) + [{
+            "started": pr.get("started"), "finished": pr.get("finished"), "command": pr.get("command"),
+            "git_commit": pr.get("env", {}).get("git_commit")}]
     save_results(out_dir, res)
     print(f"\n📁 결과: {out_dir}")
     for tid, t in tinfo.items():

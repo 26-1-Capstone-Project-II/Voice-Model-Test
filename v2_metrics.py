@@ -30,6 +30,7 @@ docs/model-v2-plan.md §1 의 지표를 계산한다. 편집 PC 에서도 단위
 """
 
 import unicodedata
+from collections import Counter
 
 from jamo_utils import CHOSUNG, JUNGSUNG, JONGSUNG, COMPOUND_JONGSUNG, decompose
 
@@ -355,4 +356,51 @@ def site_counts(site_lists):
     out = {"n_sites": n, "n_utts": n_utt, **counts}
     for v in VERDICTS:
         out[f"{v}_rate"] = (counts[v] / n) if n else None
+    return out
+
+
+# ────────────────────────────────────────────
+# 6. noise-only 환각 (앱 confidenceFloor 대조)
+# ────────────────────────────────────────────
+def count_letters(text):
+    """글자(한글·낱자모·영문·숫자 등 isalnum) 수. 구두점·기호·공백은 세지 않는다."""
+    return sum(1 for ch in unicodedata.normalize("NFC", text or "") if ch.isalnum())
+
+
+def _mean_or_none(xs):
+    return sum(xs) / len(xs) if xs else None
+
+
+def noise_only_stats(rows, kind, floor, top=5):
+    """소음만 넣은 클립 집계. rows: {"hyp", "n_out", "avg_logprob"} (eval_v2.run_noise_only).
+
+    환각 = 글자를 하나라도 낸 클립. 음절 출력 모델은 원문에 글자(isalnum)가 1개 이상,
+      CTC 모델은 자모로 매핑된 토큰이 1개 이상(n_out). 구두점만 낸 클립('.')은 환각이 아니다.
+    구 정의(legacy) = 원문에서 공백을 뺀 문자가 2개 이상(CTC 는 자모 2개 이상).
+      diagnose_farfield_baseline.py·docs/phase0-findings.md §5 와 같은 정의로, 비교용으로만 남긴다.
+      구두점까지 세므로 '응.' 은 환각, '아' 는 환각 아님이 되는 결함이 있다.
+    게이트 통과 = 환각 중 avgLogProb ≥ floor (앱이 거르지 못함).
+    앱 노출 = 환각이면서 게이트를 통과한 클립 ÷ 전체 클립 (앱 화면에 뜨는 비율).
+    """
+    n = len(rows)
+
+    def letters(r):
+        return count_letters(r.get("hyp")) if kind == "syllable" else (r.get("n_out") or 0)
+
+    hall = [r for r in rows if letters(r) >= 1]
+    legacy = [r for r in rows if (r.get("n_out") or 0) >= 2]
+    out = {"n": n, "n_halluc": len(hall),
+           "halluc_rate": len(hall) / n if n else None,
+           "halluc_rate_legacy": len(legacy) / n if n else None,
+           "top_outputs": [[h, c] for h, c in Counter(r.get("hyp") or "" for r in rows).most_common(top)]}
+    if kind == "syllable":
+        lps = [r["avg_logprob"] for r in hall if r.get("avg_logprob") is not None]
+        mean = _mean_or_none(lps)
+        passed = sum(lp >= floor for lp in lps)
+        mean_leg = _mean_or_none([r["avg_logprob"] for r in legacy if r.get("avg_logprob") is not None])
+        out.update(avg_logprob_when_halluc=mean, confidence_floor=floor,
+                   margin=(floor - mean) if mean is not None else None,
+                   gate_pass_rate=(passed / len(lps)) if lps else None,
+                   app_exposed_rate=(passed / n) if n else None,
+                   avg_logprob_when_halluc_legacy=mean_leg)
     return out
