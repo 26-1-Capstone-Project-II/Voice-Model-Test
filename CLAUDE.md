@@ -181,3 +181,23 @@ PYTHONNOUSERSITE=1 CUDA_VISIBLE_DEVICES=0 python eval_v2.py --run_name <날짜> 
     --model_path current=$HOME/mingly_workspace/Voice-Model-Test/best_model_vocab_e/best
 # → results_v2/eval/<날짜>/summary.md · 새 체크포인트: --models current,v2a --model_path v2a=<경로>
 ```
+
+### 실행 (Phase 2 — 합성 오발음 B2·T2)
+
+교란 유형·기록 형식·충실도 필터·분리 규칙·서버 절차 전문: `docs/model-v2-synth.md`.
+
+- 학습용 TTS 엔진은 `mispron_synth.ENGINE_LICENSES` 에서 `train_ok` 인 것만 쓴다(지금은 melo).
+  gtts·mms·xtts 를 학습용으로 주거나 학습·평가 엔진이 겹치면 생성기가 멈춘다. 새 엔진은 라이선스를
+  `docs/datasets-and-licenses.md` 에 먼저 적고 등록한다.
+- T2(시험)를 먼저 만들고, B2 만 다시 만들 때는 `--make train --t2_manifest <T2.jsonl>` 로 그 T2 와 배타를 지킨다.
+- 시험은 발화당 교란 1개, 학습은 0~3개(0개 필수). 유형 확률·개수 분포·필터 기준은 `configs/synth_mispron.json`.
+- 엔진 확정 전 T2 는 `data_v2/testsets/` 에 설치하지 않는다(`--install_t2` 는 확정 후).
+
+```bash
+python test_mispron_synth.py         # 교란기·분리 규칙 단위 테스트 (torch 불필요)
+# (서버) 텍스트 단계만 → 합성까지. 결과·확인용 표본: data_v2/synth_mispron/<run>/{summary.md,review/}
+Z=$HOME/mingly_workspace/Voice-Model-Test/zeroth_dataset
+PYTHONNOUSERSITE=1 CUDA_VISIBLE_DEVICES=0 python make_synth_mispron.py --require_g2pk \
+    --train_engines melo --eval_engines gtts --n_train 300 --n_test 300 \
+    --lexicon_jsonl $Z/train.jsonl,$Z/test.jsonl --run_name <이름> [--text_only]
+```

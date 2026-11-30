@@ -56,7 +56,9 @@
 | `transcript`, `label_type`, `source`, `speaker_id` | 선택 | 라벨 규약 v2. 집계에는 `label_type` 분포만 쓴다 |
 
 - `<ID>.meta.json` 이 있으면 결과에 같이 남는다(G2P 엔진·규약 지문 등).
-- 현재 상태: T1 만 만들 수 있다(`make_testset_t1.py`). T2·T4 는 Phase 2, T3a 는 Phase 5, T3b 는 안심존.
+- 현재 상태: T1 은 `make_testset_t1.py` 로 만든다. T2 는 `make_synth_mispron.py`(`docs/model-v2-synth.md`)가
+  만들지만, 평가용 TTS 엔진이 확정되기 전에는 `data_v2/testsets/` 에 설치하지 않는다(생성 폴더를 `--testset_dir` 로 직접 준다).
+  T4 는 Phase 2, T3a 는 Phase 5, T3b 는 안심존.
 - T3 층화(말명료도·장애 정도별 집계)는 아직 없다. T3a 매니페스트를 만들 때 필드를 정하고 추가한다.
 
 ---

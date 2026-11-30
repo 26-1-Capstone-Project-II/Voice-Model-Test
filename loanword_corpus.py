@@ -303,7 +303,8 @@ def all_words():
     return out
 
 
-def generate_sentences(per_word=6, pair_ratio=0.15, seed=42, words=None):
+def generate_sentences(per_word=6, pair_ratio=0.15, seed=42, words=None,
+                       carriers=None, with_words=False):
     """
     각 단어를 '공통 + 소속 카테고리' carrier 풀에 끼워 발화 원문 리스트를 생성한다.
 
@@ -313,37 +314,47 @@ def generate_sentences(per_word=6, pair_ratio=0.15, seed=42, words=None):
       seed:       재현성
       words:      어휘 사전(카테고리→단어리스트). None 이면 학습용 WORDS.
                   HELDOUT_WORDS 를 넘기면 미지-어휘 held-out eval 코퍼스를 만든다.
+      carriers:   {"common": [...], "by_cat": {카테고리: [...]}, "pair": [...]}.
+                  None 이면 모듈 기본 풀(CARRIERS_COMMON/BY_CAT/PAIR). 합성 오발음 생성기
+                  (make_synth_mispron.py)가 학습·시험 carrier 를 나눠 쓸 때 넘긴다.
+      with_words: True 면 (문장, (슬롯 단어, ...)) 튜플 리스트를 반환한다.
 
     Returns:
       list[str] — 발화 원문(맞춤법). G2P 라벨은 호출 측에서 생성.
+      (with_words=True 면 list[tuple[str, tuple[str, ...]]])
     """
     words = words or WORDS
+    common = CARRIERS_COMMON if carriers is None else list(carriers.get("common", []))
+    by_cat = CARRIERS_BY_CAT if carriers is None else carriers.get("by_cat", {})
+    pair_pool = CARRIERS_PAIR if carriers is None else list(carriers.get("pair", []))
     rng = random.Random(seed)
-    sentences = []
+    items = []
 
     for cat, ws in words.items():
-        pool = CARRIERS_COMMON + CARRIERS_BY_CAT[cat]
+        pool = common + list(by_cat.get(cat, []))
+        if not pool:
+            continue
         for w in ws:
             chosen = rng.sample(pool, min(per_word, len(pool)))
             for c in chosen:
-                sentences.append(render(c, {"w": w}))
+                items.append((render(c, {"w": w}), (w,)))
 
     # 외래어 쌍 문장 추가 — 같은 카테고리 안에서만 짝을 짓는다
     pair_cats = [cat for cat, ws in words.items() if len(ws) >= 2]
-    n_pair = int(len(sentences) * pair_ratio)
+    n_pair = int(len(items) * pair_ratio) if (pair_pool and pair_cats) else 0
     for _ in range(n_pair):
         cat = rng.choice(pair_cats)
         a, b = rng.sample(words[cat], 2)
-        c = rng.choice(CARRIERS_PAIR)
-        sentences.append(render(c, {"a": a, "b": b}))
+        c = rng.choice(pair_pool)
+        items.append((render(c, {"a": a, "b": b}), (a, b)))
 
-    rng.shuffle(sentences)
+    rng.shuffle(items)
     # 중복 제거(고립 단어 carrier 가 겹칠 수 있음) — 순서 유지
     seen, uniq = set(), []
-    for s in sentences:
+    for s, ws in items:
         if s not in seen:
             seen.add(s)
-            uniq.append(s)
+            uniq.append((s, ws) if with_words else s)
     return uniq
 
 
