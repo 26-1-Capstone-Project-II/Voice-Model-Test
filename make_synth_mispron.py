@@ -110,7 +110,7 @@ def parse_args():
     ap.add_argument("--carrier_test_ratio", type=float, default=0.5, help="carrier 문형 중 시험 몫")
     ap.add_argument("--val_ratio", type=float, default=0.05, help="B2 중 validation 몫(문장 단위)")
     ap.add_argument("--speaker_perturb", choices=["none", "train", "all"], default="train",
-                    help="화자 섭동(pitch ±2반음, tempo ±10%%) 적용 범위")
+                    help="화자 섭동(리샘플링 속도 섭동, 배율은 설정 speaker_perturb.speed_range) 적용 범위")
     ap.add_argument("--recognizers", default="slplab-mfa",
                     help="충실도 확인 인식기(eval_v2 의 CTC 모델, 콤마). slplab-mfa(Apache-2.0)·slplab-l2(라이선스 표기 없음)")
     ap.add_argument("--filter_recognizer", default="", help="버림 판정에 쓸 인식기(기본: 목록의 첫째)")
@@ -220,6 +220,15 @@ class Synth:
         return (0.95 * y / peak).astype(np.float32), gaps
 
 
+def speed_perturb(y, factor):
+    """리샘플링 속도 섭동: SR×factor 로 녹음된 것으로 보고 SR 로 다시 표본화한다.
+    factor > 1 이면 짧아지고 음높이가 오른다. 위상 보코더(librosa pitch_shift·time_stretch)를 쓰지 않는다 —
+    그 방식은 16kHz 음성에서 인식기 일치도를 0.94 → 0.56 으로 떨어뜨렸다(docs/model-v2-synth.md §9)."""
+    import librosa
+    import numpy as np
+    return librosa.resample(y, orig_sr=int(round(SR * factor)), target_sr=SR).astype(np.float32)
+
+
 def load_recognizers(names, device):
     from eval_v2 import MODEL_REGISTRY, CTCAdapter
     out = {}
@@ -259,7 +268,6 @@ def run_synthesis(items, args, cfg, engines, out_dir, merge, flt, ctx):
     import numpy as np
     import soundfile as sf
     import torch
-    from prepare_loanword_tts import perturb_speaker
     try:
         from tqdm import tqdm
     except ImportError:                                           # pragma: no cover
@@ -282,9 +290,11 @@ def run_synthesis(items, args, cfg, engines, out_dir, merge, flt, ctx):
     def synth_one(it, split, engine_list, rng):
         engine = rng.choice(engine_list)
         audio, gaps = synth.render(engine, it["tts_units"], cfg["segmented"], rng)
-        sp = args.speaker_perturb == "all" or (args.speaker_perturb == "train" and split == "train")
-        if sp:
-            audio = perturb_speaker(audio, rng)
+        sp = None
+        if args.speaker_perturb == "all" or (args.speaker_perturb == "train" and split == "train"):
+            factor = S.sample_speed(rng, cfg)
+            audio = speed_perturb(np.asarray(audio, dtype=np.float32), factor)
+            sp = {"method": "speed", "factor": factor}
         return engine, np.asarray(audio, dtype=np.float32), gaps, sp
 
     def judge_all(it, audio):
@@ -528,7 +538,8 @@ def write_summary(path, meta, plan, outcomes, rows, review_counts, make, flt, re
           f"| 평가용 엔진 | {', '.join(meta['engines'].get('test') or []) or '—'} |",
           f"| 인식기(필터) | {rec_name} · 기준 일치도 {flt['min_agreement']:.2f}, 은폐 폐기 "
           f"{'켬' if flt['drop_concealed'] else '끔'}, L1 병합 `{flt['l1_merge']}` |",
-          f"| 화자 섭동 | {meta['args']['speaker_perturb']} |",
+          f"| 화자 섭동 | {meta['args']['speaker_perturb']} · 속도 섭동 "
+          f"{meta['config']['speaker_perturb']['speed_range']} (리샘플링) |",
           f"| 시드 | {meta['args']['seed']} |",
           f"| 어휘 목록(무의미 음절) | bigram {meta['lexicon'].get('bigrams', 0):,}개, "
           f"{', '.join(Path(x['path']).name for x in meta['lexicon'].get('files', [])) or '외래어 코퍼스만'} |", ""]

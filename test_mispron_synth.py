@@ -214,6 +214,21 @@ class TestErrorCounts(unittest.TestCase):
         bad["consonant_sub"]["onset"]["phonation"].append(["ㄱ", "x"])
         with self.assertRaises(S.ConfigError):
             S.validate_config(bad)
+        for sp in ({"method": "pitch_tempo", "speed_range": [0.9, 1.1]},     # 위상 보코더 방식은 뺐다
+                   {"method": "speed", "speed_range": [1.1, 0.9]},
+                   {"method": "speed", "speed_range": [0.3, 1.0]}):
+            bad = copy.deepcopy(raw)
+            bad["speaker_perturb"] = sp
+            with self.assertRaises(S.ConfigError):
+                S.validate_config(bad)
+
+    def test_speed_factor(self):
+        lo, hi = CFG["speaker_perturb"]["speed_range"]
+        fs = [S.sample_speed(S.item_rng(42, "synth", i), CFG) for i in range(500)]
+        self.assertTrue(all(lo <= f <= hi for f in fs))
+        self.assertLess(min(fs), 0.92)
+        self.assertGreater(max(fs), 1.08)
+        self.assertEqual(fs[:5], [S.sample_speed(S.item_rng(42, "synth", i), CFG) for i in range(5)])
 
     def test_segmented_off_by_default(self):
         self.assertEqual(CFG["type_weights"]["segmented"], 0.0)

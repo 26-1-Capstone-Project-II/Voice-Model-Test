@@ -264,6 +264,15 @@ def validate_config(cfg):
     ns.setdefault("max_tries", 300)
     cfg["nonsense"] = ns
 
+    sp = cfg.get("speaker_perturb") or {"method": "speed", "speed_range": [0.9, 1.1]}
+    if sp.get("method") != "speed":
+        raise ConfigError(f"speaker_perturb.method 는 'speed' 만 지원한다: {sp.get('method')!r} "
+                          f"(위상 보코더 방식은 인식기 일치도를 크게 떨어뜨려 뺐다, docs/model-v2-synth.md §9)")
+    rng_ = sp.get("speed_range")
+    if not (isinstance(rng_, list) and len(rng_) == 2 and 0.5 <= rng_[0] <= rng_[1] <= 1.5):
+        raise ConfigError(f"speaker_perturb.speed_range 는 [최소, 최대] (0.5~1.5): {rng_!r}")
+    cfg["speaker_perturb"] = {"method": "speed", "speed_range": [float(rng_[0]), float(rng_[1])]}
+
     flt = cfg.get("filter") or {}
     flt["min_agreement"] = float(flt.get("min_agreement", 0.7))
     flt["drop_concealed"] = bool(flt.get("drop_concealed", True))
@@ -1009,6 +1018,12 @@ def check_split(train_rows, test_rows, check_engines=True):
 # ────────────────────────────────────────────
 # 5. 문장 하나의 텍스트 계획
 # ────────────────────────────────────────────
+def sample_speed(rng, cfg):
+    """화자 섭동 속도 배율 (설정 speaker_perturb.speed_range 에서 균등). 1 보다 크면 빠르고 높아진다."""
+    lo, hi = cfg["speaker_perturb"]["speed_range"]
+    return round(rng.uniform(lo, hi), 4)
+
+
 def choose_n_errors(rng, dist):
     keys = sorted(dist)
     return rng.choices(keys, weights=[dist[k] for k in keys])[0]

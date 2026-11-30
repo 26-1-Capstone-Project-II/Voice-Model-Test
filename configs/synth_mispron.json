@@ -88,6 +88,12 @@
     "max_tries": 300
   },
 
+  "speaker_perturb": {
+    "_doc": "화자 섭동(적용 범위는 CLI --speaker_perturb none/train/all). method=speed: 리샘플링 속도 섭동(속도와 음높이가 함께 바뀜, 위상 보코더 없음). 2026-12-01 진단에서 prepare_loanword_tts.perturb_speaker(librosa pitch_shift ±2반음 + time_stretch ±10%)는 인식기 일치도를 0.94→0.56 으로 떨어뜨려(gtts·melo 모두) 쓰지 않는다. docs/model-v2-synth.md §9.",
+    "method": "speed",
+    "speed_range": [0.9, 1.1]
+  },
+
   "filter": {
     "_doc": "합성 후 충실도 필터. 인식기(L1 자모) 출력과 의도한 글자열의 일치도(1 - 자모 편집거리/길이)가 min_agreement 미만이면 버린다. drop_concealed 면 인식기가 교란 자리를 기대 발음으로 들은 발화(TTS 가 오류를 되돌린 것으로 본다)도 버린다.",
     "min_agreement": 0.7,
