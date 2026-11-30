@@ -10,6 +10,19 @@ loanword_dataset/
 loanword_smoke*/
 kspon_smoke*/
 
+# ── model-v2 (docs/model-v2-plan.md) ──
+# AI Hub 원본(71469·608·71434) — 원본 그대로 받는 곳. 가공본과 함께 커밋·반출 금지
+aihub_raw/
+# v2 가공 데이터 전부: B1 음절 라벨, B2 합성 오발음, C1 의사 라벨, 시험셋 T2~T5, 혼동 통계
+data_v2/
+# 안심존 반입 묶음(스크립트+체크포인트) 생성물
+safezone_bundle*/
+# v2 결과(기준선·평가·환경 실측 bench_train_memory.py)
+results_v2/
+# v2 실험·절제 학습 출력 (배포 후보는 best_model_v2*/best 만 추적, 중간 체크포인트는 제외)
+ckpt_v2/
+best_model_v2*/checkpoint-*/
+
 # 이전/기타 모델 출력
 finetuned_model/
 quantized_model/

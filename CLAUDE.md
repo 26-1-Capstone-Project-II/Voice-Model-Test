@@ -26,6 +26,7 @@ On-Voice 앱의 화자 게이트(프론트엔드 방어)에 상보적인 **학�
   **부분 겹침(onset/offset) 위주, full-overlap 없음.** 시드 고정(`seed=`), test 스플릿(=간섭 풀) 커밋.
 - **모델 전체성:** 프로덕션 모델은 `openai/whisper-base` **full fine-tuning**
   (whisper-tiny 아님, LoRA 아님 — README 구버전 기재에 의지 말 것. **코드가 진실**).
+  → `feat/model-v2` 브랜치에서는 이 항목만 `openai/whisper-small` 로 대체된다(아래 "model-v2 워크스트림").
 - **평가:** 다화자 조건 자모/문자 손실 오류율 + 깨끗한 발화 절대 무회귀. **DER 사용 금지.**
   재학습마다 **noise-only 환각 시 avgLogProb 를 앱 confidenceFloor(-0.8)와 대조**해 마진 기록
   (환각 확신도는 재학습마다 움직임 — `docs/phase0-findings.md` §5).
@@ -79,3 +80,75 @@ babble 도 같은 held-out(test) 풀에서 합성하므로 라벨 무결성이 �
 
 - 브랜치: `feat/competing-speaker-aug`
 - 커밋: `feat:`/`fix:` 접두. 커밋에 Co-Authored-By Claude 넣지 않음.
+
+## model-v2 워크스트림 (whisper-small + CTC 자모 헤드)
+
+목적: 틀린 발음을 틀린 대로 적는 발음 전사 모델(구어로 소통하는 청각장애인 대상)로 다시 만든다.
+현행 모델은 "정상 발음 → 표준 발음 표기"만 배웠고, 오발음 보존은 측정된 적이 없다.
+기준 문서: `docs/model-v2-plan.md` (판정 기준·시험셋·데이터·단계). 환경 실측: `docs/model-v2-env.md`.
+브랜치: `feat/model-v2`. 학습 서버: RTX 3080 10GB 한 장.
+
+### 기존 절대 원칙과의 관계
+
+- **대체되는 것 (이 브랜치 한정):** "프로덕션 모델은 `openai/whisper-base`"
+  → **`openai/whisper-small` 원본에서 새로 full fine-tuning + CTC 자모 헤드**.
+  LoRA 아님. 현행 `best_model_vocab_e/best` 가중치를 이어받지 않는다(gTTS 학습분 비상속, 계획서 §3.2).
+  현행 base 모델은 기준선 비교 대상이자 구형 기기(A12·A13) 분기 후보로 남긴다.
+  (설계안 5 는 whisper-base 에 v2 데이터로 다시 학습하는 별도 대조군이다.)
+- **그대로 적용되는 것:** 위 절대 원칙의 나머지 전부.
+  - 라벨 무결성(타깃 화자 전사만, 증강기는 오디오만 입출력)
+  - held-out 간섭 화자(Zeroth test 풀, MUSAN speech 금지)
+  - 증강 순서(경쟁 화자 → RIR → MUSAN → SpecAugment, babble 포함)
+  - 평가 게이트(깨끗한 발화 무회귀, DER 금지, 재학습마다 noise-only 환각 avgLogProb 와
+    `confidenceFloor`(-0.8)의 마진 기록)
+  - 하드코딩 금지(확률·SIR·임계값·CTC 가중치 λ 는 생성자 인자/CLI/env)
+- `finetune_whisper.py` 상단의 `torch.backends.cudnn.enabled = False` 는 서버 CUDA/cuDNN 불일치
+  우회다. 서버에서 재확인하기 전에는 켜지 않는다(확인 방법: `docs/model-v2-env.md`).
+
+### 라벨 규약 v2 (계획서 §3.1 요약)
+
+JSONL 기존 필드(`wav_path`, `transcript`, `label`, `duration`)에 아래를 더한다.
+
+| 필드 | 뜻 |
+|---|---|
+| `transcript` | 의도한 문장(정서법) |
+| `canonical` | 기대 발음 = G2P(`transcript`) |
+| `label` | 학습 타깃 = 들린 대로의 한글 음절열 |
+| `label_type` | `g2p` / `human_asheard` / `synthetic_asheard` / `pseudo` |
+| `source`, `speaker_id` | 소스 이름, 화자 ID |
+
+1. G2P 로 `label` 을 만드는 것은 `label_type=g2p`(정상 발화)뿐이다. 어절 단위 규약은 유지한다.
+2. 들린 대로 라벨이 있는 소스는 그 라벨을 **덮어쓰지 않는다.** 현행 `--apply_g2p` 는 `transcript` 에서
+   라벨을 다시 만들어 들린 대로 라벨을 지운다. v2 로더가 `label_type` 으로 분기하기 전에는
+   들린 대로 라벨이 있는 데이터에 `--apply_g2p` 를 쓰지 않는다.
+3. B1(AI Hub 71469): 음소열을 음절로 조합해 `label` 을 만든다. G2P 미적용.
+4. C2(AI Hub 71434): `form` 의 `(발음)/(철자)` 이중 표기를 해석한다. 이중 표기 밖은 정서법이라 G2P.
+5. KsponSpeech 의 불명확 발음 `*` 표시 발화는 학습에서 뺀다.
+   (현행 `prepare_kspon.py` 는 `*` 기호만 지우고 발화를 남긴다 — v2 전처리에서 바꿀 것.)
+
+### 분리 규칙 (계획서 §2 요약)
+
+- 시험셋(T1~T5)은 학습보다 먼저 만들고, 학습 데이터와 **화자 단위로 배타적**이어야 한다.
+- T2(합성 오발음)는 추가로 **문장·단어 단위, TTS 엔진 단위**로도 배타적이다.
+  평가용 TTS 엔진은 학습에 쓰지 않는다. 학습용 TTS 는 상업 이용 가능한 엔진만
+  (`docs/datasets-and-licenses.md` — gTTS·MMS·XTTS 불가).
+- T3a 에 쓴 화자의 발화는 의사 라벨(C′) 학습에도 쓰지 않는다.
+- "개선" 판정은 같은 시험셋에서 잰 현행·공개 모델 기준선과 비교한다. 지표 하나만 좋아지면 통과가 아니다.
+
+### AI Hub 데이터 — 커밋·반출 금지
+
+- AI Hub 데이터(KsponSpeech, 71469, 608, 71434)는 **원본이든 가공본이든 커밋하지 않는다.**
+  wav·jsonl·라벨·화자 메타 등 발화 단위 파생물을 모두 포함한다. 서버 밖으로도 내보내지 않는다.
+  반출 대상은 모델 가중치뿐이다. 집계 통계(혼동 행렬 등)는 커밋 전에 사람이 확인한다.
+- 경로 규칙(모두 `.gitignore` 처리됨): AI Hub 원본 `aihub_raw/`, v2 가공 데이터·시험셋 `data_v2/`,
+  결과·실측 `results_v2/`, 실험·절제 체크포인트 `ckpt_v2/`, 안심존 반입 묶음 `safezone_bundle*/`.
+  새 데이터 경로를 만들 때는 `.gitignore` 에 먼저 추가한다.
+
+### 실행 (Phase 0)
+
+```bash
+# whisper-small 전체 미세조정 메모리·속도 실측 (배치 4/8/16 × fp16 × GC 켬/끔, 조합별 별도 프로세스)
+PYTHONNOUSERSITE=1 CUDA_VISIBLE_DEVICES=0 python bench_train_memory.py \
+    --json_dir zeroth_dataset --apply_g2p
+# → results_v2/env_bench/<시각>/summary.md, cuDNN 진단 포함
+```
