@@ -630,6 +630,16 @@ def write_summary(path, res):
         st = t["status"] + (f": {t['reason']}" if t.get("reason") else "")
         L.append(f"| {tid} | {t['desc']} | {st} | {t.get('n', '—')} | "
                  f"{t.get('n_canonical_ne_label', '—')} | {'예' if t['noisy'] else '아니오'} |")
+    # 합성 시험셋(T2)은 인식기로 걸러 만든다(make_synth_mispron.py). 그 인식기는 자기가 은폐하거나 크게 틀린
+    # 발화가 빠진 셋을 받으므로 수치가 좋게 나온다 → 표에 † 로 표시하고 비교에서 뺀다.
+    filt_by = {tid: t["meta"].get("recognizer") for tid, t in tsets.items()
+               if isinstance(t.get("meta"), dict) and t["meta"].get("recognizer")}
+    for tid, fr in filt_by.items():
+        L.append(f"\n- **{tid} 는 `{fr}` 로 합성 충실도를 걸렀다.** `{fr}` 가 교란 자리를 기대 발음으로 듣거나 "
+                 f"크게 틀린 발화를 뺐으므로 `{fr}` 의 {tid} 수치(†)는 선택 편향으로 좋게 나온다. 비교에서 뺀다.")
+
+    def mlabel(m, tid):
+        return f"{m} †" if filt_by.get(tid) == m else m
 
     any_sites = False
     for tid, t in tsets.items():
@@ -646,7 +656,7 @@ def write_summary(path, res):
                 continue
             sy = models[m].get("output") == "syllable"
             dropped = e.get("nonhangul_per_ref_syllable") if sy else e.get("unmapped_per_ref_token")
-            L.append(f"| {m} | {_f(e.get('cer')) if sy else '해당 없음'} | "
+            L.append(f"| {mlabel(m, tid)} | {_f(e.get('cer')) if sy else '해당 없음'} | "
                      f"{_f(e.get('jer_l2')) if sy else '해당 없음'} | {_f(e.get('jer_l1'))} | "
                      f"{_f(e.get('empty_rate'), True)} | {_f(dropped)} | {e['n']} |")
         noisy = [c for c in conds if c != "clean"]
@@ -670,7 +680,7 @@ def write_summary(path, res):
             for layer in ("l1", "l2"):
                 s = e.get(f"sites_{layer}")
                 if s and s["n_sites"]:
-                    rows_ps.append(f"| {m} | {layer.upper()} | {s['n_sites']} | {_f(s['preserved_rate'], True)} | "
+                    rows_ps.append(f"| {mlabel(m, tid)} | {layer.upper()} | {s['n_sites']} | {_f(s['preserved_rate'], True)} | "
                                    f"{_f(s['concealed_rate'], True)} | {_f(s['misrecognized_rate'], True)} |")
         if rows_ps:
             any_sites = True
