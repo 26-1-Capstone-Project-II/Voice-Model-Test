@@ -170,18 +170,24 @@ python test_v2_metrics.py                                    # 단위 테스트
 PYTHONNOUSERSITE=1 python make_testset_t1.py --require_g2pk \
     --zeroth_dir ~/mingly_workspace/Voice-Model-Test/zeroth_dataset
 
-# 기준선 (tmux 안에서)
-export MUSAN_NOISE_DIR=~/mingly_workspace/data/musan/noise
-RUN=$(date +%Y%m%d)
-PYTHONNOUSERSITE=1 CUDA_VISIBLE_DEVICES=0 python eval_v2.py --run_name $RUN \
-    --model_path current=$HOME/mingly_workspace/Voice-Model-Test/best_model_vocab_e/best
+# 셸 변수는 그 셸에만 있다. tmux 창이든 새 창이든 명령을 치는 셸마다 아래 세 줄부터 다시 친다.
+# RUN 은 날짜를 직접 적는다($(date) 를 쓰면 자정을 넘긴 뒤 다른 폴더를 가리킨다).
+CUR=$HOME/mingly_workspace/Voice-Model-Test/best_model_vocab_e/best
+NOISE=$HOME/mingly_workspace/data/musan/noise
+RUN=20261130
 
-# 재현성: 일부만 다시 돌려 출력 비교
+# 기준선 (tmux 안에서)
+PYTHONNOUSERSITE=1 CUDA_VISIBLE_DEVICES=0 python eval_v2.py --run_name $RUN \
+    --noise_root $NOISE --model_path current=$CUR
+
+# 재현성: 본 실행이 끝난 뒤(nvidia-smi 로 확인) 같은 GPU 에서 일부만 다시 돌려 출력 비교
 PYTHONNOUSERSITE=1 CUDA_VISIBLE_DEVICES=0 python eval_v2.py --run_name ${RUN}-repro \
-    --num_samples 40 --noise_only_clips 10 \
-    --model_path current=$HOME/mingly_workspace/Voice-Model-Test/best_model_vocab_e/best
+    --num_samples 40 --noise_only_clips 10 --noise_root $NOISE --model_path current=$CUR
 python eval_v2.py --diff_runs results_v2/eval/$RUN results_v2/eval/${RUN}-repro
 ```
+
+- `--noise_root` 를 빠뜨리면(그리고 `MUSAN_NOISE_DIR` 도 없으면) 소음 조건이 "실패"로 빠진다.
+  재현 실행에서 빠지면 `--diff_runs` 는 남은 파일만 비교하므로, 출력의 "A에만 N" 이 0 인지 확인한다.
 
 - 중간에 끊기면 같은 명령에 `--resume` 을 붙인다(끝난 조건 파일은 다시 돌리지 않는다). 설정을 바꿨다면 새 `--run_name`.
 - 결과: `results_v2/eval/<run_name>/summary.md`(사람용), `results.json`(전체 집계·환경), `rows/`(발화 단위).

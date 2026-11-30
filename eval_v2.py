@@ -541,6 +541,10 @@ def save_results(out_dir, res):
 def diff_runs(a, b):
     """두 실행 폴더의 발화 단위 출력을 비교한다 (공통 파일·공통 ID 만). 같으면 종료 코드 0."""
     a, b = Path(a), Path(b)
+    missing = [str(p) for p in (a, b) if not (p / "rows").is_dir()]
+    if missing:
+        print(f"❌ 실행 폴더가 아니다(rows/ 없음): {', '.join(missing)} — 경로·--run_name 을 확인")
+        return 2
     fa = {p.relative_to(a / "rows") for p in (a / "rows").rglob("*.jsonl")}
     fb = {p.relative_to(b / "rows") for p in (b / "rows").rglob("*.jsonl")}
     common = sorted(fa & fb)

@@ -176,7 +176,8 @@ PYTHONNOUSERSITE=1 CUDA_VISIBLE_DEVICES=0 python bench_train_memory.py \
 python test_v2_metrics.py            # 지표 단위 테스트 (torch 불필요, 편집 PC 에서도 가능)
 # (서버) T1 매니페스트 → 기준선. 시험셋은 data_v2/testsets/<ID>.jsonl, 없으면 건너뜀
 python make_testset_t1.py --require_g2pk --zeroth_dir ~/mingly_workspace/Voice-Model-Test/zeroth_dataset
-PYTHONNOUSERSITE=1 CUDA_VISIBLE_DEVICES=0 python eval_v2.py \
+PYTHONNOUSERSITE=1 CUDA_VISIBLE_DEVICES=0 python eval_v2.py --run_name <날짜> \
+    --noise_root ~/mingly_workspace/data/musan/noise \
     --model_path current=$HOME/mingly_workspace/Voice-Model-Test/best_model_vocab_e/best
 # → results_v2/eval/<날짜>/summary.md · 새 체크포인트: --models current,v2a --model_path v2a=<경로>
 ```
