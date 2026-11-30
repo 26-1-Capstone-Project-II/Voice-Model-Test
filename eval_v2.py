@@ -598,7 +598,12 @@ def write_summary(path, res):
     L.append(f"- 실행: {run['started']} ~ {run.get('finished') or '(진행 중)'}"
              + (f" · {run['elapsed_min']:.0f}분" if run.get("elapsed_min") else ""))
     env = run.get("env", {})
-    L.append(f"- 코드: `{env.get('git_commit')}`" + (" (커밋 안 된 변경 있음)" if env.get("git_dirty") else "")
+    dirty = env.get("git_dirty_files") or []
+    dirty_note = ""
+    if env.get("git_dirty"):
+        dirty_note = (" (커밋 안 된 변경: " + ", ".join(f"`{d}`" for d in dirty) + ")") if dirty \
+            else " (커밋 안 된 변경 있음)"
+    L.append(f"- 코드: `{env.get('git_commit')}`" + dirty_note
              + f" · {env.get('gpu', env.get('device'))} · torch {env.get('torch')} · "
                f"transformers {env.get('transformers')}")
     L.append(f"- 명령: `{run['command']}`")
@@ -615,11 +620,12 @@ def write_summary(path, res):
     L.append("|---|---|---|---|---|")
     for m in mnames:
         x = models[m]
-        rev = x.get("revision") or x.get("commit_hash") or x.get("weights") or "—"
+        rev = x.get("revision") or x.get("commit_hash")
+        rev = str(rev)[:16] if rev else (x.get("weights") or "—")   # 로컬 가중치는 "파일:sha256 16자" 그대로
         st = x.get("status", "")
         if x.get("reason"):
             st += f": {x['reason']}"
-        L.append(f"| {m} | `{x['path']}` | `{str(rev)[:16]}` | {OUTPUT_LABEL.get(x.get('output'), '?')} | {st} |")
+        L.append(f"| {m} | `{x['path']}` | `{rev}` | {OUTPUT_LABEL.get(x.get('output'), '?')} | {st} |")
 
     L.append("\n## 시험셋\n")
     L.append("| ID | 내용 | 상태 | 발화 | 기대≠정답 발화 | 소음 조건 |")
@@ -755,8 +761,10 @@ def env_info(device):
     try:
         info["git_commit"] = subprocess.check_output(
             ["git", "rev-parse", "--short", "HEAD"], cwd=ROOT, text=True).strip()
-        info["git_dirty"] = bool(subprocess.check_output(
-            ["git", "status", "--porcelain", "--untracked-files=no"], cwd=ROOT, text=True).strip())
+        dirty = subprocess.check_output(
+            ["git", "status", "--porcelain", "--untracked-files=no"], cwd=ROOT, text=True).splitlines()
+        info["git_dirty"] = bool(dirty)
+        info["git_dirty_files"] = [d.strip() for d in dirty[:20]]
     except Exception:                                             # noqa: BLE001
         info["git_commit"] = None
     return info
