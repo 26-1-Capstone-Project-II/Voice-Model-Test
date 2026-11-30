@@ -3,13 +3,14 @@
 - 작성일: 2026-11-30
 - 기준 문서: `docs/model-v2-plan.md` §4·§5·§7(Phase 0)
 - 측정 스크립트: [bench_train_memory.py](../bench_train_memory.py)
-- 원자료(커밋 안 함): `results_v2/env_bench/20261130-rtx4060laptop/`
+- 원자료(커밋 안 함, 편집 PC 에만 있음): `results_v2/env_bench/20261130-rtx4060laptop/`
 
-> **이 표는 RTX 3080 서버에서 잰 값이 아니다.** 이번 세션에서는 서버에 접속할 수단이 없어
-> 개발 노트북(RTX 4060 Laptop 8GB)에서 같은 코드 경로로 대리 측정했다.
+> **이 표는 RTX 3080 학습 서버에서 잰 값이 아니다.** 편집용 PC(RTX 4060 Laptop 8GB)에서 같은 코드
+> 경로로 잰 대리 측정이다. 이 PC 는 학습에 쓰지 않기로 해서 측정에 쓴 환경(venv·모델·데이터)은
+> 2026-11-30 에 삭제했다. **Phase 0 의 남은 일은 서버 실측(§7)이다.**
 > - **메모리(최대 할당)** 는 같은 torch/transformers 버전이면 GPU 종류와 거의 무관하므로
->   10GB에 들어가는지 판단하는 데 쓸 수 있다.
-> - **속도** 는 GPU마다 다르다. 조합끼리의 상대 비교로만 쓰고, 절대값은 서버에서 다시 잰다(§7).
+>   10GB에 들어가는지 미리 판단하는 데 쓸 수 있다.
+> - **속도** 는 GPU마다 다르다. 조합끼리의 상대 비교로만 쓰고, 절대값은 서버 실측으로 바꾼다.
 
 ---
 
@@ -30,8 +31,9 @@
 
 ## 2. 측정 환경
 
-| 항목 | 이번 측정 (대리) | 대상 학습 서버 |
+| 항목 | 이번 측정 (대리, 편집 PC) | 대상 학습 서버 |
 |---|---|---|
+| 접속·경로 | — | SSH, `~/mingly_workspace/Voice-Model-Test`, `conda activate mingly`, 학습은 tmux `whisper_train` |
 | GPU | RTX 4060 Laptop, 8,188 MiB, 드라이버 576.88 | RTX 3080 10GB |
 | 할당기가 쓸 수 있는 VRAM | 6.92 GiB (전체 8.00 − WDDM·컨텍스트 1.07) | 약 9.5 GiB로 추정 (10 GiB − Linux 컨텍스트 0.3~0.5, 미측정) |
 | OS / Python | Windows 11 / 3.10.0 | Linux / 미확인 |
@@ -161,25 +163,72 @@
 
 ---
 
-## 7. 서버에서 다시 재는 법
+## 7. 서버 실측 절차
+
+전제: `feat/model-v2` 브랜치가 원격(origin)에 push 돼 있어야 한다.
+명령은 사용자가 SSH 로 서버에 접속해 실행한다.
+
+### 7-1. 상태 확인 (이것만 먼저 실행하고 출력을 공유)
 
 ```bash
 cd ~/mingly_workspace/Voice-Model-Test
-git fetch && git checkout feat/model-v2
-# 기본: 배치 4/8/16 × fp16 × GC 끔/켬, 워밍업 5 + 측정 40, cuDNN 진단 포함
-PYTHONNOUSERSITE=1 CUDA_VISIBLE_DEVICES=0 python bench_train_memory.py \
-    --json_dir zeroth_dataset --apply_g2p
-# → results_v2/env_bench/<시각>/summary.md
-
-# 선택: "할당 재시도"가 0보다 크면 단편화 완화 설정 비교 (Linux 전용)
-PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True PYTHONNOUSERSITE=1 CUDA_VISIBLE_DEVICES=0 \
-    python bench_train_memory.py --json_dir zeroth_dataset --apply_g2p \
-    --grad_ckpt on --skip_cudnn_probe --out_dir results_v2/env_bench/expseg
+conda activate mingly
+nvidia-smi                                   # 다른 학습이 GPU 를 쓰고 있는지
+tmux ls
+git status -sb | head -5; git log -1 --oneline
+ls augment.py g2p_label_cache.py run_server_pipeline.sh
+python -c "import torch, transformers, accelerate; print(torch.__version__, torch.version.cuda, torch.backends.cudnn.version(), transformers.__version__, accelerate.__version__, torch.cuda.get_device_name(0))"
+ls -d /data/musan/noise /data/RIRS_NOISES/simulated_rirs
+wc -l zeroth_dataset/*.jsonl
+df -h ~ | tail -1
 ```
 
-- 서버에 `MUSAN_NOISE_DIR`·`RIR_DIR` 이 있으면 소음·잔향 증강의 CPU 부하까지 반영된다.
-  "데이터 대기 s" 열이 0보다 크면 데이터 로더 워커 수가 병목이다.
-- 결과 표는 이 문서 §3 아래에 "RTX 3080 (서버)" 표로 붙이고, §5 제안을 그 값으로 확정한다.
+- 2026-11-30 에 받은 서버 파일 목록에는 2026-04-07 에 리포에서 지운 파일(`finetune_lora_local.py`,
+  `precompute_npy.py`, `test_final.py` 등)이 남아 있고, 그 뒤에 생긴 `augment.py`(06-05),
+  `run_server_pipeline.sh`(07-13), `g2p_label_cache.py`(08-14)가 없다. 목록이 예전 것이 아니라면
+  서버 폴더의 코드는 4월 초 상태다. `bench_train_memory.py` 는 현재의 `finetune_whisper.py`·`augment.py` 가 필요하다.
+- transformers 는 4.46 이상이어야 한다(`finetune_whisper.py` 가 `eval_strategy`·`processing_class` 를 쓴다).
+
+### 7-2. v2 코드를 옆 폴더로 받기
+
+학습이 돌고 있는 폴더의 파일을 바꾸면 그 학습의 데이터 로더가 새 코드를 읽을 수 있다.
+그래서 v2 는 `git worktree` 로 옆 폴더에 받는다.
+
+```bash
+cd ~/mingly_workspace/Voice-Model-Test
+git fetch origin feat/model-v2
+# LFS 가중치(현행 모델·CoreML)는 측정에 필요 없어 받지 않는다. 필요해지면 그 폴더에서 git lfs pull
+GIT_LFS_SKIP_SMUDGE=1 git worktree add -b feat/model-v2 ../Voice-Model-Test-v2 origin/feat/model-v2
+```
+
+서버 폴더가 git 저장소가 아니거나 `git fetch` 가 실패하면 여기서 멈추고 출력을 공유한다.
+
+### 7-3. 측정 (GPU 가 비어 있을 때만)
+
+```bash
+tmux new -s v2_bench
+cd ~/mingly_workspace/Voice-Model-Test-v2
+conda activate mingly
+# MUSAN·RIR 이 /data 아래가 아니면 경로 지정: export MUSAN_NOISE_DIR=... RIR_DIR=...
+PYTHONNOUSERSITE=1 CUDA_VISIBLE_DEVICES=0 python bench_train_memory.py \
+    --json_dir ~/mingly_workspace/Voice-Model-Test/zeroth_dataset --apply_g2p
+# tmux 빠져나오기: Ctrl-b d  /  다시 보기: tmux attach -t v2_bench
+cat results_v2/env_bench/*/summary.md
+```
+
+- 기본 조합은 배치 4/8/16 × fp16 × GC 끔/켬이고, 워밍업 5 + 측정 40 스텝이다. cuDNN 진단도 함께 돈다.
+- 첫 실행은 whisper-small 다운로드(약 1GB)가 더해진다. 그 G2P 규약의 라벨 캐시가 없으면 Zeroth 전체의
+  G2P 계산도 더해져 수십 분 걸릴 수 있다. 캐시는 `zeroth_dataset/.g2p_labels_*.json` 으로 남아 다음부터 재사용된다.
+- "데이터 대기 s" 열이 0보다 크면 데이터 로더 워커 수가 병목이다(서버는 MUSAN·RIR 증강까지 포함).
+- "할당 재시도" 열이 0보다 크면 단편화 완화 설정을 비교한다:
+
+  ```bash
+  PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True PYTHONNOUSERSITE=1 CUDA_VISIBLE_DEVICES=0 \
+      python bench_train_memory.py --json_dir ~/mingly_workspace/Voice-Model-Test/zeroth_dataset \
+      --apply_g2p --grad_ckpt on --skip_cudnn_probe --out_dir results_v2/env_bench/expseg
+  ```
+
+- `summary.md` 를 공유하면 이 문서 §3 아래에 "RTX 3080 (서버)" 표로 붙이고 §5 제안을 확정한다.
 
 ---
 
@@ -187,6 +236,7 @@ PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True PYTHONNOUSERSITE=1 CUDA_VISIBLE
 
 - RTX 3080에서의 실측 전부. 메모리는 이번 값과 거의 같을 것으로 보지만, 속도와 컨텍스트 크기는 서버에서 재야 한다.
 - 서버의 torch·transformers·cuDNN 버전과 cuDNN 불일치가 지금도 있는지.
+- 서버 폴더의 코드 상태(받은 파일 목록으로는 4월 초 상태로 보임)와, 현재 `whisper_train` 세션이 학습 중인지.
 - MUSAN·RIR을 포함했을 때 데이터 로딩이 병목인지.
 - 긴 학습에서 단편화가 얼마나 쌓이는지(최대 25스텝만 관찰).
 - 배치 8·16의 평가 단계 메모리(이 노트북에서는 학습 단계가 VRAM을 넘어 건너뜀).

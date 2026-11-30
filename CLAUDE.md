@@ -3,6 +3,19 @@
 이 리포는 Whisper 한국어 **발음 전사** 모델의 학습/증강/CoreML 변환(Python) 쪽이다.
 (iOS 앱 On-Voice 는 별도 리포. 화자 게이트 등 앱 측 코드는 여기에 없다.)
 
+## 작업 환경 — 이 PC 는 편집 전용, 학습·측정은 서버
+
+- 이 Windows PC 는 코드·문서 편집 전용이다. **학습, GPU 측정, 학습용 환경 설치(venv·CUDA torch·
+  모델·데이터 다운로드)를 이 PC 에서 하지 않는다**(용량 문제, 2026-11-30 결정).
+- 학습 서버는 Linux 이고, 사용자가 SSH 로 접속해 명령을 직접 실행한다.
+  - 작업 경로 `~/mingly_workspace/Voice-Model-Test`, 파이썬 환경 `conda activate mingly`
+  - 학습은 tmux 세션에서 돈다(`tmux attach -t whisper_train`). GPU 를 쓰기 전에 `nvidia-smi` 로
+    다른 학습이 돌고 있는지 확인한다.
+- 서버에서 할 일은 **복사해 붙일 수 있는 명령 묶음**으로 정리해 사용자에게 주고,
+  출력이나 `summary.md` 를 받아 반영한다.
+- 서버 코드는 git 으로 맞춘다(브랜치 push → 서버에서 fetch). 서버 폴더가 리포 최신과 다를 수 있으니
+  먼저 `git log -1` 로 확인한다. 학습이 돌고 있는 폴더의 파일은 바꾸지 말고 `git worktree` 로 따로 받는다.
+
 ## 경쟁 화자 증강(Competing-Speaker Augmentation) 워크스트림
 
 목적: 다화자·소음 환경에서 모델이 전경(타깃) 화자에 집중하도록 학습.
@@ -147,8 +160,9 @@ JSONL 기존 필드(`wav_path`, `transcript`, `label`, `duration`)에 아래를 
 ### 실행 (Phase 0)
 
 ```bash
+# (학습 서버, conda activate mingly, GPU 가 비어 있을 때) 전체 절차는 docs/model-v2-env.md §7
 # whisper-small 전체 미세조정 메모리·속도 실측 (배치 4/8/16 × fp16 × GC 켬/끔, 조합별 별도 프로세스)
 PYTHONNOUSERSITE=1 CUDA_VISIBLE_DEVICES=0 python bench_train_memory.py \
-    --json_dir zeroth_dataset --apply_g2p
+    --json_dir ~/mingly_workspace/Voice-Model-Test/zeroth_dataset --apply_g2p
 # → results_v2/env_bench/<시각>/summary.md, cuDNN 진단 포함
 ```
