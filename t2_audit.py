@@ -175,7 +175,7 @@ def summarize(verdicts, n_t2):
             "x_ids": sorted(k for k, v in verdicts.items() if v == "X")}
 
 
-def apply_sheet(t2_path, sheet, min_judged=30):
+def apply_sheet(t2_path, sheet, min_judged=30, note=""):
     """채운 시트의 결과를 T2.meta.json 의 "audit" 에 쓴다. 반환: audit 사전."""
     t2_path, sheet = Path(t2_path), Path(sheet)
     ids = {r["id"] for r in read_jsonl(t2_path)}
@@ -186,6 +186,8 @@ def apply_sheet(t2_path, sheet, min_judged=30):
     audit = summarize(verdicts, len(ids))
     if audit["n_judged"] < min_judged:
         raise ValueError(f"판정(O/X)이 {audit['n_judged']}개뿐이다 — {min_judged}개 이상 채운다")
+    if note:
+        audit["note"] = note
     audit.update(sheet=str(sheet), sheet_sha256=hashlib.sha256(sheet.read_bytes()).hexdigest()[:16],
                  applied=datetime.datetime.now().isoformat(timespec="seconds"))
     mp = meta_path(t2_path)
@@ -201,7 +203,8 @@ def format_audit(audit):
         return None
     lo, hi = audit["ci95"]
     return (f"라벨 노이즈 {audit['x']}/{audit['n_judged']} = {100 * audit['noise_rate']:.1f}% "
-            f"(95% CI {100 * lo:.1f}~{100 * hi:.1f}%, 사람 표본 청취, 모름 {audit['unsure']}개 제외)")
+            f"(95% CI {100 * lo:.1f}~{100 * hi:.1f}%, 사람 표본 청취, 모름 {audit['unsure']}개 제외"
+            + (f", 주의: {audit['note']}" if audit.get("note") else "") + ")")
 
 
 def main():
@@ -221,6 +224,7 @@ def main():
     a.add_argument("--t2", required=True)
     a.add_argument("--sheet", required=True)
     a.add_argument("--min_judged", type=int, default=30)
+    a.add_argument("--note", default="", help="표본의 한계 등 평가 요약에 함께 표시할 말")
     args = ap.parse_args()
     if args.cmd == "sheet":
         sheet = make_sheet(args.t2, args.n, args.seed, args.out_dir or None)
@@ -231,7 +235,7 @@ def main():
         print(f"   라벨 바뀜 {st['label_changed']} · 음성 이름 바뀜 {st['voice_changed']} · "
               f"음성 등급별 같음 {st['tiers']['same']} / 다름 {st['tiers']['diff']}")
     else:
-        audit = apply_sheet(args.t2, args.sheet, args.min_judged)
+        audit = apply_sheet(args.t2, args.sheet, args.min_judged, args.note)
         print(f"✅ {meta_path(args.t2)} ← {format_audit(audit)}")
         if audit["x_ids"]:
             print(f"   X: {', '.join(audit['x_ids'])}")

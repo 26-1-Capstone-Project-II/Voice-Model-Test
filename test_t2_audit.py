@@ -68,6 +68,8 @@ class TestSheet(unittest.TestCase):
             self.assertEqual(meta["recognizer"], "slplab-mfa")        # 기존 메타 유지
             self.assertEqual(meta["audit"]["x"], 5)
             self.assertIn("5/48", A.format_audit(meta["audit"]))
+            noted = A.apply_sheet(t2, sheet, note="시험 생성 음성")      # 표본의 한계는 요약에 함께 보인다
+            self.assertIn("주의: 시험 생성 음성", A.format_audit(noted))
 
     def test_reuse_keeps_only_identical_audio(self):
         with tempfile.TemporaryDirectory() as d:
