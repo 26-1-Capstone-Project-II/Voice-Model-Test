@@ -426,6 +426,8 @@ def main():
         save_total_limit=args.save_total_limit,
         report_to="none",
         dataloader_num_workers=args.num_workers,
+        # False 필수: 기본(True)이면 Trainer 가 forward 인자에 없는 키(ctc_input_length)를 collator 앞에서 지운다
+        remove_unused_columns=False,
         label_names=["labels"],
         seed=args.seed,
     )
