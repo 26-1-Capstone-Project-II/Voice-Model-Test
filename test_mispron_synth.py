@@ -214,7 +214,7 @@ class TestErrorCounts(unittest.TestCase):
         bad["consonant_sub"]["onset"]["phonation"].append(["ㄱ", "x"])
         with self.assertRaises(S.ConfigError):
             S.validate_config(bad)
-        for voices in ([], "ko-KR-Wavenet-A", [""]):
+        for voices in ([], "ko-KR-Wavenet-A", [""], ["ko-KR-Standard-A", "ko-KR-Neural2-A"]):
             bad = copy.deepcopy(raw)
             bad["engines"]["gcloud"]["voices"] = voices
             with self.assertRaises(S.ConfigError):
@@ -226,6 +226,15 @@ class TestErrorCounts(unittest.TestCase):
             bad["speaker_perturb"] = sp
             with self.assertRaises(S.ConfigError):
                 S.validate_config(bad)
+
+    def test_gcloud_free_tiers_only(self):
+        import tts_gcloud as G
+        self.assertEqual(G.voice_tier("ko-KR-Wavenet-A"), "Wavenet")
+        self.assertEqual(G.voice_tier("ko-KR-Standard-D"), "Standard")
+        G.check_tiers(CFG["engines"]["gcloud"]["voices"])            # 기본 설정은 무료 등급만
+        for bad in (["ko-KR-Neural2-A"], ["ko-KR-Studio-A"], ["ko-KR-Chirp3-HD-Aoede"], []):
+            with self.assertRaises(SystemExit):
+                G.check_tiers(bad)
 
     def test_speed_factor(self):
         lo, hi = CFG["speaker_perturb"]["speed_range"]

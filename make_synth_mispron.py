@@ -194,7 +194,8 @@ class Synth:
             if n == "gcloud":                    # Google Cloud TTS — 음성(화자) 여러 개 중 발화마다 하나
                 from tts_gcloud import GCloudBackend
                 c = engine_cfg.get("gcloud") or {}
-                self.backends[n] = GCloudBackend(c.get("voices") or [], c.get("speaking_rate", 1.0))
+                self.backends[n] = GCloudBackend(c.get("voices") or [], c.get("speaking_rate", 1.0),
+                                                 allowed_tiers=tuple(c.get("allowed_tiers") or ("Standard", "Wavenet")))
             else:
                 from prepare_loanword_tts import make_backend
                 self.backends[n] = make_backend(n)
@@ -396,7 +397,8 @@ def run_synthesis(items, args, cfg, engines, out_dir, merge, flt, ctx):
                     seg_samples.append(({**p, "id": f"seg_{split}_{engine}_{n_ok:02d}",
                                          "tts_engine": engine, "tts_gaps_ms": gaps, "split": split,
                                          "recognizer": {filt: j}}, audio))
-    return rows, outcomes, dropped, reservoir, seg_samples
+    usage = {n: dict(b.chars) for n, b in synth.backends.items() if getattr(b, "chars", None)}
+    return rows, outcomes, dropped, reservoir, seg_samples, usage
 
 
 # ────────────────────────────────────────────
@@ -554,6 +556,8 @@ def write_summary(path, meta, plan, outcomes, rows, review_counts, make, flt, re
           f"| 평가용 엔진 | {', '.join(meta['engines'].get('test') or []) or '—'} |",
           f"| 인식기(필터) | {rec_name} · 기준 일치도 {flt['min_agreement']:.2f}, 은폐 폐기 "
           f"{'켬' if flt['drop_concealed'] else '끔'}, L1 병합 `{flt['l1_merge']}` |",
+          f"| TTS 사용량(보낸 글자 수) | "
+          f"{'; '.join(f'{e}: ' + ', '.join(f'{t} {n:,}' for t, n in u.items()) for e, u in (meta.get('tts_usage_chars') or {}).items()) or '—'} |",
           f"| 화자 섭동 | {meta['args']['speaker_perturb']} · 속도 섭동 "
           f"{meta['config']['speaker_perturb']['speed_range']} (리샘플링) |",
           f"| 시드 | {meta['args']['seed']} |",
@@ -718,8 +722,9 @@ def main():
         meta["outputs"] = {"text_plan": str(out_dir / "text_plan.jsonl")}
     else:
         engines = {"train": train_engines, "test": eval_engines}
-        rows, outcomes, dropped, reservoir, seg_samples = run_synthesis(
+        rows, outcomes, dropped, reservoir, seg_samples, usage = run_synthesis(
             items, args, cfg, engines, out_dir, merge, flt, ctx)
+        meta["tts_usage_chars"] = usage
         write_jsonl(out_dir / "dropped.jsonl", dropped)
         train_rows, test_rows = rows["train"], rows["test"] if "test" in make else (t2_rows or [])
         try:

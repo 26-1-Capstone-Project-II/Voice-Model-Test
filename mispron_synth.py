@@ -270,6 +270,11 @@ def validate_config(cfg):
         voices = gc.get("voices")
         if not (isinstance(voices, list) and voices and all(isinstance(v, str) and v for v in voices)):
             raise ConfigError(f"engines.gcloud.voices 는 음성 이름 목록: {voices!r}")
+        tiers = gc.get("allowed_tiers", ["Standard", "Wavenet"])
+        bad = [v for v in voices if v.split("-")[2:3] and v.split("-")[2] not in tiers]
+        if bad:
+            raise ConfigError(f"engines.gcloud.voices 에 허용 등급({tiers}) 밖의 음성: {bad} "
+                              f"(무료 사용량이 있는 Standard·WaveNet 만 쓴다)")
         if not 0.25 <= float(gc.get("speaking_rate", 1.0)) <= 4.0:
             raise ConfigError("engines.gcloud.speaking_rate 는 0.25~4.0")
     cfg["engines"] = eng

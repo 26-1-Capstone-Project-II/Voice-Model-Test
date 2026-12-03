@@ -89,10 +89,12 @@
   },
 
   "engines": {
-    "_doc": "엔진별 설정. gcloud: Google Cloud TTS 한국어 음성 목록(발화마다 하나를 무작위로 골라 화자를 다양화)과 말 빠르기. 서버에서 python tts_gcloud.py --list 로 실제 목록을 확인해 고친다(없는 이름이면 시작할 때 멈춘다).",
+    "_doc": "엔진별 설정. gcloud: Google Cloud TTS 한국어 음성 목록(발화마다 하나를 무작위로 골라 화자를 다양화)과 말 빠르기, 허용 등급(무료 사용량이 있는 Standard·WaveNet 만). 서버에서 python tts_gcloud.py --list 로 실제 목록을 확인해 고친다(없는 이름이면 시작할 때 멈춘다).",
     "gcloud": {
-      "voices": ["ko-KR-Wavenet-A", "ko-KR-Wavenet-B", "ko-KR-Wavenet-C", "ko-KR-Wavenet-D"],
-      "speaking_rate": 1.0
+      "voices": ["ko-KR-Standard-A", "ko-KR-Standard-B", "ko-KR-Standard-C", "ko-KR-Standard-D",
+                 "ko-KR-Wavenet-A", "ko-KR-Wavenet-B", "ko-KR-Wavenet-C", "ko-KR-Wavenet-D"],
+      "speaking_rate": 1.0,
+      "allowed_tiers": ["Standard", "Wavenet"]
     }
   },
 

@@ -276,6 +276,11 @@ cat results_v2/eval/synth-wiring1/summary.md
 
 평가(T2) 엔진은 Google Cloud TTS(`gcloud`, [tts_gcloud.py](../tts_gcloud.py))다. current(gtts)·v2(melo) 어느 쪽도 학습에 쓰지 않는다.
 - 발화마다 `engines.gcloud.voices` 의 한국어 음성 하나를 무작위로 고른다. 매니페스트 `tts_voice`, `speaker_id`(`tts:gcloud:<음성>`)에 남는다.
+- **무료 사용량이 있는 Standard·WaveNet 등급만 쓴다**(2026-12-03 결정). 기본 음성은 `ko-KR-Standard-A~D`, `ko-KR-Wavenet-A~D` 다.
+  - `engines.gcloud.allowed_tiers` 밖의 음성(Neural2·Studio 등)이 설정에 있으면 설정 검사와 시작 단계에서 멈춘다.
+  - 보낸 글자 수를 등급별로 세어 `summary.md`(TTS 사용량)·`meta.json`(`tts_usage_chars`)에 남긴다.
+  - 가짜 엔진 실행에서 60문장이 약 1,100자였다. T2 전체(약 450문장)도 1만 자 안팎으로 본다.
+  - 무료 한도와 단가는 GCP 콘솔 요금 페이지에서 확인한다(이 문서에서 확인하지 않음).
 - 키(서비스 계정 JSON)는 리포 밖에 두고 `GOOGLE_APPLICATION_CREDENTIALS` 로만 준다.
 
 ```bash
