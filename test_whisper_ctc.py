@@ -40,7 +40,8 @@ def batch(b=2, seed=0):
     g = torch.Generator().manual_seed(seed)
     feats = torch.randn(b, 80, 3000, generator=g)
     labels = torch.randint(4, 120, (b, 7), generator=g)
-    labels[1, 5:] = -100
+    if b > 1:
+        labels[1, 5:] = -100
     texts = ["먹어 봐", "가"][:b]
     enc = [J.encode(t)[0] for t in texts]
     tl = torch.tensor([len(e) for e in enc])
