@@ -69,6 +69,27 @@ class TestSheet(unittest.TestCase):
             self.assertEqual(meta["audit"]["x"], 5)
             self.assertIn("5/48", A.format_audit(meta["audit"]))
 
+    def test_reuse_keeps_only_identical_audio(self):
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            (d / "old").mkdir()
+            (d / "new").mkdir()
+            old_t2 = write_t2(d / "old")
+            new_t2 = write_t2(d / "new")
+            sheet = A.make_sheet(old_t2, n=50)
+            fill(sheet, ["X"] * 4 + ["O"] * 46)
+            ids = [r["id"] for r in csv.DictReader(open(sheet, encoding="utf-8-sig"))]
+            for rid in ids[:20]:                              # 20개는 새 음성이 다르다
+                (d / "new" / f"w{int(rid.split('_')[1])}.wav").write_bytes(b"RIFF-other")
+            new_sheet, st = A.reuse_sheet(new_t2, old_t2, sheet)
+            self.assertEqual((st["total"], st["kept"], st["again"], st["label_changed"]), (50, 30, 20, 0))
+            rows = list(csv.DictReader(open(new_sheet, encoding="utf-8-sig")))
+            self.assertTrue(all(r[A.OX_COL] == "" for r in rows[:20]))
+            self.assertTrue(all(r[A.OX_COL] == "O" for r in rows[20:]))   # X 4개는 달라진 쪽
+            self.assertEqual(len(list(new_sheet.parent.glob("*.wav"))), 20)
+            fill(new_sheet, ["X"] + ["O"] * 49)
+            self.assertEqual(A.apply_sheet(new_t2, new_sheet)["x"], 1)
+
     def test_same_seed_same_sample(self):
         rows = [{"id": f"t2_{i:05d}"} for i in range(100)]
         self.assertEqual([r["id"] for r in A.sample_rows(rows, 50)],

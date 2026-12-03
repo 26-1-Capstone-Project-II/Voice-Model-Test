@@ -74,6 +74,56 @@ def make_sheet(t2_path, n=50, seed=42, out_dir=None, describe=None):
     return sheet
 
 
+def reuse_sheet(t2_path, old_t2, old_sheet, out_dir=None):
+    """다시 생성한 T2 에 예전 청취 판정을 옮긴다. 같은 id 의 음성 파일이 바이트까지 같고 라벨도 같으면
+    O/X·메모를 그대로 쓰고, 다르면 빈칸으로 두고 새 음성을 복사한다(다시 들을 것이 위에 온다).
+    예전 시트의 id 가 새 T2 에 없으면 멈춘다. 반환: (새 시트 경로, 통계)."""
+    t2_path = Path(t2_path)
+    out_dir = Path(out_dir) if out_dir else t2_path.parent / "t2_audit"
+    if (out_dir / "t2_audit.csv").exists():
+        raise FileExistsError(f"{out_dir}/t2_audit.csv 가 이미 있다 — 채운 시트를 덮어쓰지 않는다")
+    new = {r["id"]: r for r in read_jsonl(t2_path)}
+    old = {r["id"]: r for r in read_jsonl(old_t2)}
+    with open(old_sheet, encoding="utf-8-sig") as f:
+        marks = list(csv.DictReader(f))
+    missing = [m["id"] for m in marks if m["id"] not in new or m["id"] not in old]
+    if missing:
+        raise ValueError(f"시트의 id 가 T2 에 없다: {missing[:5]}")
+
+    def sha(path):
+        return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+
+    out_dir.mkdir(parents=True, exist_ok=True)
+    again, kept, tiers = [], [], {"same": {}, "diff": {}}
+    for m in marks:
+        n, o = new[m["id"]], old[m["id"]]
+        same = n["label"] == o["label"] and sha(n["wav_path"]) == sha(o["wav_path"])
+        voice = (n.get("tts_voice") or "?").split("-")
+        tier = voice[2] if len(voice) >= 4 else "?"
+        t = tiers["same" if same else "diff"]
+        t[tier] = t.get(tier, 0) + 1
+        row = {k: m.get(k, "") for k in SHEET_COLS}
+        row.update({"의도한 글자열(라벨)": n["label"], "기대 발음": n["canonical"]})
+        if same:
+            row["파일"] = "(음성 같음 — 이전 판정)"
+            kept.append(row)
+        else:
+            row["파일"] = f"{len(again) + 1:02d}_{n['id']}.wav"
+            row[OX_COL], row["메모"] = "", ""
+            shutil.copyfile(n["wav_path"], out_dir / row["파일"])
+            again.append(row)
+    sheet = out_dir / "t2_audit.csv"
+    with open(sheet, "w", encoding="utf-8-sig", newline="") as f:
+        w = csv.DictWriter(f, fieldnames=SHEET_COLS)
+        w.writeheader()
+        w.writerows(again + kept)
+    stats = {"total": len(marks), "kept": len(kept), "again": len(again),
+             "label_changed": sum(new[m["id"]]["label"] != old[m["id"]]["label"] for m in marks),
+             "voice_changed": sum(new[m["id"]].get("tts_voice") != old[m["id"]].get("tts_voice") for m in marks),
+             "tiers": tiers}
+    return sheet, stats
+
+
 def _binom_cdf(k, n, p):
     """P(X ≤ k), X ~ Binomial(n, p)."""
     if k < 0:
@@ -162,6 +212,11 @@ def main():
     s.add_argument("--n", type=int, default=50)
     s.add_argument("--seed", type=int, default=42)
     s.add_argument("--out_dir", default="")
+    r = sub.add_parser("reuse", help="다시 생성한 T2 에 예전 판정 옮기기(음성이 달라진 것만 다시 듣는다)")
+    r.add_argument("--t2", required=True)
+    r.add_argument("--old_t2", required=True)
+    r.add_argument("--old_sheet", required=True)
+    r.add_argument("--out_dir", default="")
     a = sub.add_parser("apply", help="채운 시트를 T2.meta.json 에 반영")
     a.add_argument("--t2", required=True)
     a.add_argument("--sheet", required=True)
@@ -170,6 +225,11 @@ def main():
     if args.cmd == "sheet":
         sheet = make_sheet(args.t2, args.n, args.seed, args.out_dir or None)
         print(f"✅ 청취 시트: {sheet}")
+    elif args.cmd == "reuse":
+        sheet, st = reuse_sheet(args.t2, args.old_t2, args.old_sheet, args.out_dir or None)
+        print(f"✅ {sheet}: 전체 {st['total']} · 판정 유지 {st['kept']} · 다시 들을 것 {st['again']}")
+        print(f"   라벨 바뀜 {st['label_changed']} · 음성 이름 바뀜 {st['voice_changed']} · "
+              f"음성 등급별 같음 {st['tiers']['same']} / 다름 {st['tiers']['diff']}")
     else:
         audit = apply_sheet(args.t2, args.sheet, args.min_judged)
         print(f"✅ {meta_path(args.t2)} ← {format_audit(audit)}")
