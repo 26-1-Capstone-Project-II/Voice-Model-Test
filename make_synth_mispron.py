@@ -14,6 +14,7 @@ make_synth_mispron.py — 합성 오발음 데이터 생성 (B2 학습용 · T2 
 산출물 (기본 data_v2/synth_mispron/<run_name>/ — gitignore, 커밋하지 않는다)
   B2/train.jsonl, B2/validation.jsonl   학습용. label_type=synthetic_asheard. --apply_g2p 로 읽으면 라벨이 지워진다
   T2.jsonl, T2.meta.json                시험용. --install_t2 면 data_v2/testsets/T2.* 로도 복사(eval_v2 가 읽는 곳)
+  t2_audit/                             T2 라벨 노이즈 표본 청취 시트(--t2_audit_n 개). 채운 뒤 t2_audit.py apply
   wavs/{train,test}/                    채택된 음성 16kHz
   review/                               사람 확인용 표본(유형별 음성 + review.csv), 끊어 읽기 표본, 버린 것 일부
   text_plan.jsonl                       합성 전 텍스트 계획 전체
@@ -129,6 +130,8 @@ def parse_args():
     ap.add_argument("--seed", type=int, default=42)
     ap.add_argument("--require_g2pk", action="store_true", help="g2pk(MeCab)가 없으면 멈춘다")
     ap.add_argument("--text_only", action="store_true", help="텍스트 단계까지만(합성·인식기 없음)")
+    ap.add_argument("--t2_audit_n", type=int, default=50,
+                    help="T2 라벨 노이즈 표본 청취 시트의 발화 수(0=만들지 않음). 결과는 t2_audit.py apply 로 반영")
     ap.add_argument("--install_t2", action="store_true", help="T2 를 data_v2/testsets/T2.jsonl 로 복사")
     ap.add_argument("--force", action="store_true", help="--install_t2 가 기존 T2 를 덮어쓰게(백업을 남긴다)")
     ap.add_argument("--device", default="cuda")
@@ -578,6 +581,11 @@ def write_summary(path, meta, plan, outcomes, rows, review_counts, make, flt, re
         L.append(f"- **위반**: {chk.get('error', '확인 안 함')}")
     L.append(f"- carrier 문형: 학습 {meta['carrier_counts']['train']}개 / 시험 {meta['carrier_counts']['test']}개 "
              f"(겹침 없음), 학습 쪽 어절(정서법·발음형) {plan['info'].get('train_universe_eojeols', 0):,}개 밖에서만 시험 교란")
+    if meta["outputs"].get("t2_audit"):
+        L += ["", "## T2 라벨 노이즈 표본 청취", "",
+              f"{meta['outputs']['t2_audit']} — '들어 보니(O/X)'를 채운 뒤 "
+              "`python t2_audit.py apply --t2 <T2.jsonl> --sheet <t2_audit.csv>` 로 T2.meta.json 에 반영한다. "
+              "평가 요약에 은폐율 바닥값으로 표시된다(docs/model-v2-synth.md §8-1)."]
     if review_counts:
         L += ["", "## 확인용 표본", "", f"`{meta['outputs'].get('review', '')}` — review.csv 의 '들어 보니' 칸을 채운다.", ""]
         L += [f"- {k}: {v}개" for k, v in sorted(review_counts.items())]
@@ -729,6 +737,10 @@ def main():
                 t2.with_suffix(".meta.json").write_text(json.dumps(t2_meta_out, ensure_ascii=False, indent=1),
                                                         encoding="utf-8")
                 meta["outputs"]["test"] = f"T2.jsonl {len(test_rows)}"
+                if args.t2_audit_n > 0:
+                    import t2_audit
+                    sheet = t2_audit.make_sheet(t2, args.t2_audit_n, args.seed)
+                    meta["outputs"]["t2_audit"] = f"`{sheet}` ({min(args.t2_audit_n, len(test_rows))}개)"
                 if args.install_t2:
                     install_t2(t2, args.force)
         review_counts = build_review(out_dir, rows, reservoir, seg_samples, args, rec_name)

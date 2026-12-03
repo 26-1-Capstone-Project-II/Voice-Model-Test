@@ -45,6 +45,7 @@ import torch
 import librosa
 
 import v2_metrics as M
+from t2_audit import format_audit
 from diagnose_farfield_baseline import GreedyDecoder, build_augmentor, degrade, mix_babble
 
 # 서버 CUDA/cuDNN 불일치 우회 — 서버에서 재확인 전에는 켜지 않는다(CLAUDE.md, docs/model-v2-env.md §6).
@@ -637,6 +638,17 @@ def write_summary(path, res):
     for tid, fr in filt_by.items():
         L.append(f"\n- **{tid} 는 `{fr}` 로 합성 충실도를 걸렀다.** `{fr}` 가 교란 자리를 기대 발음으로 듣거나 "
                  f"크게 틀린 발화를 뺐으므로 `{fr}` 의 {tid} 수치(†)는 선택 편향으로 좋게 나온다. 비교에서 뺀다.")
+
+    # 합성 시험셋의 라벨 노이즈(사람 표본 청취, t2_audit.py). 라벨과 다르게 들리는 발화에서는 완벽한
+    # 모델도 기대 발음을 적어 '은폐'로 잡히므로, 이 비율이 은폐율의 바닥값이다.
+    for tid, t in tsets.items():
+        meta = t.get("meta") if isinstance(t.get("meta"), dict) else {}
+        line = format_audit(meta.get("audit"))
+        if line:
+            L.append(f"\n- **{tid} {line}.** 라벨대로 들리지 않는 발화에서는 완벽한 모델도 '은폐'로 잡힌다. "
+                     f"그래서 은폐율은 이 값을 바닥으로 읽는다. 모델 간 비교는 같은 노이즈를 받으므로 유지된다.")
+        elif meta.get("recognizer"):
+            L.append(f"\n- {tid} 는 라벨 노이즈 표본 청취 결과가 없다(`t2_audit.py apply`). 은폐율 절댓값은 바닥값 없이 읽지 않는다.")
 
     def mlabel(m, tid):
         return f"{m} †" if filt_by.get(tid) == m else m

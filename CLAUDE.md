@@ -192,6 +192,9 @@ PYTHONNOUSERSITE=1 CUDA_VISIBLE_DEVICES=0 python eval_v2.py --run_name <날짜> 
 - T2(시험)를 먼저 만들고, B2 만 다시 만들 때는 `--make train --t2_manifest <T2.jsonl>` 로 그 T2 와 배타를 지킨다.
 - 시험은 발화당 교란 1개, 학습은 0~3개(0개 필수). 유형 확률·개수 분포·필터 기준은 `configs/synth_mispron.json`.
 - 엔진 확정 전 T2 는 `data_v2/testsets/` 에 설치하지 않는다(`--install_t2` 는 확정 후).
+- 끊어 읽기(`segmented`)는 쓰지 않는다(사람 청취 20/20 부자연, 2026-12-03).
+- T2 는 전수 청취 대신 무작위 50개 표본 청취로 라벨 노이즈를 재고(`t2_audit.py sheet` → `apply`),
+  평가 요약에 은폐율 바닥값으로 적는다. 은폐율 절댓값은 이 바닥값 없이 해석하지 않는다.
 
 ```bash
 python test_mispron_synth.py         # 교란기·분리 규칙 단위 테스트 (torch 불필요)
