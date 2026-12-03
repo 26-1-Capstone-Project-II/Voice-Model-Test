@@ -185,30 +185,42 @@ def build_lexicon(args, ctx):
 class Synth:
     """prepare_loanword_tts 의 TTS 백엔드를 엔진별로 불러 합성 단위(tts_units)를 이어 붙인다."""
 
-    def __init__(self, names):
-        from prepare_loanword_tts import make_backend
+    def __init__(self, names, engine_cfg=None):
+        engine_cfg = engine_cfg or {}
         self.backends = {}
+        self.last_voice = None
         for n in names:
             print(f"🔊 TTS 엔진 로딩: {n}")
-            self.backends[n] = make_backend(n)
+            if n == "gcloud":                    # Google Cloud TTS — 음성(화자) 여러 개 중 발화마다 하나
+                from tts_gcloud import GCloudBackend
+                c = engine_cfg.get("gcloud") or {}
+                self.backends[n] = GCloudBackend(c.get("voices") or [], c.get("speaking_rate", 1.0))
+            else:
+                from prepare_loanword_tts import make_backend
+                self.backends[n] = make_backend(n)
 
-    def _unit(self, name, text, retries=2):
+    def _unit(self, name, text, retries=2, voice=None):
         for k in range(retries + 1):
             try:
-                return self.backends[name].synth(text)
+                b = self.backends[name]
+                return b.synth(text, voice=voice) if voice else b.synth(text)
             except Exception:                                     # noqa: BLE001
                 if k == retries:
                     raise
                 time.sleep(1.5 * (k + 1))                        # gtts 일시 오류 대비
 
     def render(self, name, units, seg_cfg, rng):
+        """합성 단위를 이어 붙인다. 음성을 고를 수 있는 엔진은 발화마다 하나를 골라 self.last_voice 에 남긴다."""
         import numpy as np
+        voices = getattr(self.backends[name], "voices", None)
+        voice = rng.choice(voices) if voices else None
+        self.last_voice = voice
         if len(units) == 1:
-            return self._unit(name, units[0]["text"]), []
+            return self._unit(name, units[0]["text"], voice=voice), []
         import librosa
         pieces, gaps, prev = [], [], None
         for u in units:
-            wav = self._unit(name, u["text"])
+            wav = self._unit(name, u["text"], voice=voice)
             wav, _ = librosa.effects.trim(wav, top_db=float(seg_cfg["trim_top_db"]))
             if prev is not None:
                 same = u["group"] is not None and u["group"] == prev["group"]
@@ -279,7 +291,7 @@ def run_synthesis(items, args, cfg, engines, out_dir, merge, flt, ctx):
 
     device = args.device if (args.device == "cpu" or torch.cuda.is_available()) else "cpu"
     names = sorted({e for es in engines.values() for e in es})
-    synth = Synth(names)
+    synth = Synth(names, cfg.get("engines"))
     rec_names = _split(args.recognizers)
     recogs = load_recognizers(rec_names, device)
     filt = args.filter_recognizer or rec_names[0]
@@ -336,7 +348,8 @@ def run_synthesis(items, args, cfg, engines, out_dir, merge, flt, ctx):
         row = {
             "id": it["id"], "wav_path": None, "duration": round(dur, 3),
             "transcript": it["transcript"], "canonical": it["canonical"], "label": it["label"],
-            "label_type": S.LABEL_TYPE, "source": S.SOURCE, "speaker_id": f"tts:{engine}",
+            "label_type": S.LABEL_TYPE, "source": S.SOURCE, "speaker_id": f"tts:{engine}" + (f":{synth.last_voice}" if synth.last_voice else ""),
+            "tts_voice": synth.last_voice,
             "tts_engine": engine, "n_errors": it["n_errors"], "perturbations": it["perturbations"],
             "words": it["words"], "tts_units": [u["text"] for u in it["tts_units"]],
             "tts_gaps_ms": gaps, "speaker_perturb": sp,

@@ -52,6 +52,7 @@
 |---|---|---|---|---|
 | E1 | **AI Hub 구음장애 음성인식 데이터** (dataSetSn=608) | 2차 타깃 도메인 검증 | [test_aihub_baseline_ref.py](test_aihub_baseline_ref.py), [segment_aihub_silence.py](segment_aihub_silence.py) | ⚠️ 비상업 연구 전제 — 상업 제품 마케팅 자료로 성능 수치를 쓰려면 협의 필요 |
 | E2 | **MeloTTS Korean** (`myshell-ai/MeloTTS-Korean`) | OOD 평가셋 합성 (학습 미사용) | `TTS_EVAL_BACKEND=melo` | ✅ MIT — 문제 없음 |
+| E3 | **Google Cloud Text-to-Speech** (한국어 음성 여러 개) | model-v2 합성 오발음 시험셋 T2 합성 (학습 미사용) | [tts_gcloud.py](../tts_gcloud.py), `make_synth_mispron.py --eval_engines gcloud` | ✅ 유료 API, 출력물 상업 이용 가능한 엔진으로 분류(§3). 약관 원문 확인 전. 학습에 쓰면 T2 평가 맹점이 생기므로 v2 에서는 평가 전용 |
 
 ### 1-4. 도구/라이브러리
 

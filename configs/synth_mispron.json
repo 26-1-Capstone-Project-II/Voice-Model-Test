@@ -88,6 +88,14 @@
     "max_tries": 300
   },
 
+  "engines": {
+    "_doc": "엔진별 설정. gcloud: Google Cloud TTS 한국어 음성 목록(발화마다 하나를 무작위로 골라 화자를 다양화)과 말 빠르기. 서버에서 python tts_gcloud.py --list 로 실제 목록을 확인해 고친다(없는 이름이면 시작할 때 멈춘다).",
+    "gcloud": {
+      "voices": ["ko-KR-Wavenet-A", "ko-KR-Wavenet-B", "ko-KR-Wavenet-C", "ko-KR-Wavenet-D"],
+      "speaking_rate": 1.0
+    }
+  },
+
   "speaker_perturb": {
     "_doc": "화자 섭동(적용 범위는 CLI --speaker_perturb none/train/all). method=speed: 리샘플링 속도 섭동(속도와 음높이가 함께 바뀜, 위상 보코더 없음). 2026-12-01 진단에서 prepare_loanword_tts.perturb_speaker(librosa pitch_shift ±2반음 + time_stretch ±10%)는 인식기 일치도를 0.94→0.56 으로 떨어뜨려(gtts·melo 모두) 쓰지 않는다. docs/model-v2-synth.md §9.",
     "method": "speed",

@@ -272,6 +272,30 @@ cat results_v2/eval/synth-wiring1/summary.md
 
 ---
 
+### 7-1. 평가 엔진 Google Cloud TTS (2026-12-03 결정)
+
+평가(T2) 엔진은 Google Cloud TTS(`gcloud`, [tts_gcloud.py](../tts_gcloud.py))다. current(gtts)·v2(melo) 어느 쪽도 학습에 쓰지 않는다.
+- 발화마다 `engines.gcloud.voices` 의 한국어 음성 하나를 무작위로 고른다. 매니페스트 `tts_voice`, `speaker_id`(`tts:gcloud:<음성>`)에 남는다.
+- 키(서비스 계정 JSON)는 리포 밖에 두고 `GOOGLE_APPLICATION_CREDENTIALS` 로만 준다.
+
+```bash
+# 0) 준비 (한 번)
+pip install google-cloud-texttospeech            # conda mingly 환경
+export GOOGLE_APPLICATION_CREDENTIALS=$HOME/keys/gcloud-tts.json
+python tts_gcloud.py --list                      # 한국어 음성 목록 → configs/synth_mispron.json engines.gcloud.voices 확인
+
+# 1) 시험 생성 (T2 만, 100문장) + 50개 표본 청취 시트
+Z=$HOME/mingly_workspace/Voice-Model-Test/zeroth_dataset
+PYTHONNOUSERSITE=1 CUDA_VISIBLE_DEVICES=0 python make_synth_mispron.py --require_g2pk \
+    --make test --eval_engines gcloud --n_test 100 --review_segmented 0 \
+    --lexicon_jsonl $Z/train.jsonl,$Z/test.jsonl --run_name gcloud_trial
+# 2) t2_audit/ 를 듣고 채운 뒤
+python t2_audit.py apply --t2 data_v2/synth_mispron/gcloud_trial/T2.jsonl \
+    --sheet data_v2/synth_mispron/gcloud_trial/t2_audit/t2_audit.csv
+```
+
+시험 생성의 인식기 폐기율과 라벨 노이즈를 gtts(폐기 7.0%, 표본 노이즈 5/32)와 비교한 뒤 최종 T2 를 만든다.
+
 ## 8. 확인용 표본 폴더 (`review/`)
 
 | 폴더 | 내용 |

@@ -46,6 +46,9 @@ segmented_test*/
 
 # 환경
 .env
+# 클라우드 서비스 계정 키(리포 밖에 두지만 실수 방지)
+gcloud*.json
+*service-account*.json
 venv/
 wkt/
 coreml_out/

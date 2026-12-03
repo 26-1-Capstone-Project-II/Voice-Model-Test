@@ -264,6 +264,16 @@ def validate_config(cfg):
     ns.setdefault("max_tries", 300)
     cfg["nonsense"] = ns
 
+    eng = cfg.get("engines") or {}
+    gc = eng.get("gcloud")
+    if gc is not None:
+        voices = gc.get("voices")
+        if not (isinstance(voices, list) and voices and all(isinstance(v, str) and v for v in voices)):
+            raise ConfigError(f"engines.gcloud.voices 는 음성 이름 목록: {voices!r}")
+        if not 0.25 <= float(gc.get("speaking_rate", 1.0)) <= 4.0:
+            raise ConfigError("engines.gcloud.speaking_rate 는 0.25~4.0")
+    cfg["engines"] = eng
+
     sp = cfg.get("speaker_perturb") or {"method": "speed", "speed_range": [0.9, 1.1]}
     if sp.get("method") != "speed":
         raise ConfigError(f"speaker_perturb.method 는 'speed' 만 지원한다: {sp.get('method')!r} "
@@ -920,6 +930,9 @@ ENGINE_LICENSES = {
              "why": "translate.google.com 비공식 엔드포인트라 출력물 이용 근거가 없다"},
     "mms": {"license": "CC BY-NC 4.0", "train_ok": False,
             "why": "facebook/mms-tts-kor 비상업 — 합성음으로 학습하면 모델이 NC 에 묶인다"},
+    "gcloud": {"license": "Google Cloud 서비스 약관(유료 API)", "train_ok": True,
+               "why": "Google Cloud Text-to-Speech. 상업 이용 가능한 유료 API 로 분류(docs/datasets-and-licenses.md). "
+                      "약관 원문 확인 전. v2 에서는 평가용(T2)으로 쓴다"},
     "xtts": {"license": "CPML (비상업)", "train_ok": False,
              "why": "Coqui XTTS-v2 비상업 라이선스"},
 }

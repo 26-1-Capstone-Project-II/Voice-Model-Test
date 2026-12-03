@@ -214,6 +214,11 @@ class TestErrorCounts(unittest.TestCase):
         bad["consonant_sub"]["onset"]["phonation"].append(["ㄱ", "x"])
         with self.assertRaises(S.ConfigError):
             S.validate_config(bad)
+        for voices in ([], "ko-KR-Wavenet-A", [""]):
+            bad = copy.deepcopy(raw)
+            bad["engines"]["gcloud"]["voices"] = voices
+            with self.assertRaises(S.ConfigError):
+                S.validate_config(bad)
         for sp in ({"method": "pitch_tempo", "speed_range": [0.9, 1.1]},     # 위상 보코더 방식은 뺐다
                    {"method": "speed", "speed_range": [1.1, 0.9]},
                    {"method": "speed", "speed_range": [0.3, 1.0]}):
@@ -384,6 +389,9 @@ class TestSplitRules(unittest.TestCase):
         with self.assertRaises(S.EngineRuleError):
             S.validate_engines([], ["gtts"])                    # 학습 엔진 없음
         S.validate_engines(["melo"], ["gtts"])                  # 이번 배선 확인 조합은 통과
+        S.validate_engines(["melo"], ["gcloud"])                # 평가 엔진 Google Cloud TTS
+        with self.assertRaises(S.EngineRuleError):
+            S.validate_engines(["melo", "gcloud"], ["gcloud"])
         S.validate_engines([], ["gtts"], need_train=False)      # T2 만 만들 때
 
     def test_carrier_split_disjoint(self):
