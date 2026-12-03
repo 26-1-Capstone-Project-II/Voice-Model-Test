@@ -398,9 +398,12 @@ def noise_only_stats(rows, kind, floor, top=5):
         mean = _mean_or_none(lps)
         passed = sum(lp >= floor for lp in lps)
         mean_leg = _mean_or_none([r["avg_logprob"] for r in legacy if r.get("avg_logprob") is not None])
+        # 확신도가 없는 음절 출력(하이브리드 모델의 CTC 헤드)은 게이트를 잴 수 없다 → 노출도 None.
+        # 환각이 하나도 없으면 확신도와 상관없이 노출 0.
+        exposed = (passed / n) if (n and (lps or not hall)) else None
         out.update(avg_logprob_when_halluc=mean, confidence_floor=floor,
                    margin=(floor - mean) if mean is not None else None,
                    gate_pass_rate=(passed / len(lps)) if lps else None,
-                   app_exposed_rate=(passed / n) if n else None,
+                   app_exposed_rate=exposed,
                    avg_logprob_when_halluc_legacy=mean_leg)
     return out

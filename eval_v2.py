@@ -370,8 +370,50 @@ class CTCAdapter:
         return {"text": " ".join(raw), "jamo": jamo, "unmapped": unmapped}
 
 
+class WhisperCTCHeadAdapter:
+    """model-v2 하이브리드 체크포인트의 CTC 자모 헤드 출력 (whisper_ctc.py).
+
+    greedy CTC(프레임 argmax → 반복 축약 → blank 제거) 토큰은 L2 토큰과 같은 어휘라, 음절로 되돌려
+    음절 출력 모델과 똑같이 채점한다. 짝이 맞지 않는 토큰은 낱자모로 남아 '버린 출력'에 잡힌다.
+    확신도(avgLogProb)는 없다 — 앱 게이트 대조는 디코더 출력(같은 체크포인트의 Whisper 어댑터)으로 한다.
+    """
+    output = "syllable"
+
+    def __init__(self, spec, device):
+        import whisper_ctc as W
+        from transformers import WhisperFeatureExtractor
+        path = spec["path"]
+        if not os.path.isdir(path):
+            raise FileNotFoundError(f"모델 폴더 없음: {path}")
+        _check_local_weights(path)
+        self.device = device
+        self.fe = WhisperFeatureExtractor.from_pretrained(path)
+        model, meta = W.load_hybrid(path)
+        if meta is None:
+            raise FileNotFoundError(f"{path} 에 {W.HEAD_WEIGHTS} 가 없다 (하이브리드 체크포인트가 아님)")
+        self.model = model.to(device).eval()
+        self.info = {
+            "weights": _weights_sha256(path),
+            "n_params": int(sum(p.numel() for p in self.model.model.encoder.parameters())
+                            + sum(p.numel() for p in self.model.ctc_head.parameters())),
+            "decoding": {"ctc": "greedy", "vocab_signature": meta.get("vocab_signature"),
+                         "ctc_weight": meta.get("ctc_weight"), "stage": meta.get("stage")},
+        }
+
+    @torch.no_grad()
+    def __call__(self, audio):
+        feats = self.fe(audio, sampling_rate=SR, return_tensors="pt").input_features.to(self.device)
+        text, _toks, _stray, _n = self.model.ctc_greedy(feats, len(audio))
+        return {"text": text, "avg_logprob": None}
+
+
+ADAPTERS = {"whisper": WhisperAdapter, "ctc": CTCAdapter, "whisper_ctc": WhisperCTCHeadAdapter}
+OUTPUT_KIND = {"whisper": "syllable", "ctc": "jamo", "whisper_ctc": "syllable"}
+CTC_HEAD_PREFIX = "ctc:"
+
+
 def load_adapter(spec, device):
-    return WhisperAdapter(spec, device) if spec["kind"] == "whisper" else CTCAdapter(spec, device)
+    return ADAPTERS[spec["kind"]](spec, device)
 
 
 def resolve_models(args):
@@ -391,7 +433,11 @@ def resolve_models(args):
             raise SystemExit(f"모르는 모델 {name!r}. 등록: {', '.join(MODEL_REGISTRY)}. "
                              f"새 Whisper 체크포인트는 --models 에 이름을 넣고 --model_path {name}=경로")
         if name in overrides:
-            spec["path"] = overrides[name]
+            path = overrides[name]
+            if path.startswith(CTC_HEAD_PREFIX):            # 하이브리드 체크포인트의 CTC 헤드 출력
+                path = os.path.expanduser(path[len(CTC_HEAD_PREFIX):])
+                spec = {"kind": "whisper_ctc", "desc": "model-v2 CTC 자모 헤드 출력 (greedy)"}
+            spec["path"] = path
             spec["revision"] = None
             spec["local"] = True
         specs[name] = spec
@@ -823,7 +869,8 @@ def parse_args():
                     help=f"평가할 모델 이름(콤마). 등록: {', '.join(MODEL_REGISTRY)}")
     ap.add_argument("--model_path", action="append", default=[], metavar="이름=경로",
                     help="모델 경로 지정/추가 (반복 가능). 예: current=~/…/best_model_vocab_e/best, "
-                         "v2a=ckpt_v2/A/best (등록에 없는 이름은 Whisper 체크포인트로 본다)")
+                         "v2a=ckpt_v2/A/best (등록에 없는 이름은 Whisper 체크포인트로 본다), "
+                         "v2a-ctc=ctc:ckpt_v2/A/best (경로 앞 'ctc:' = 같은 체크포인트의 CTC 헤드 출력)")
     ap.add_argument("--testset_dir", default="data_v2/testsets")
     ap.add_argument("--testsets", default="T1,T2,T3a,T3b,T4",
                     help="평가할 시험셋 ID(콤마). <testset_dir>/<ID>.jsonl 이 없으면 건너뜀")
@@ -912,7 +959,7 @@ def main():
                                            f" — {t['n']}개, 조건 {', '.join(t['conditions'])}"))
 
     for name, spec in specs.items():
-        out_kind = "syllable" if spec["kind"] == "whisper" else "jamo"
+        out_kind = OUTPUT_KIND[spec["kind"]]
         minfo = {"path": spec["path"], "kind": spec["kind"], "output": out_kind,
                  "revision": spec.get("revision"), "desc": spec.get("desc")}
         res["models"][name] = minfo

@@ -126,6 +126,10 @@
 | `slplab-mfa` | `slplab/wav2vec2-xls-r-300m_phone-mfa_korean` @ `e26ff9d` | 위치 없는 음소 기호 | XLS-R 300M CTC, Apache-2.0. 원어민 낭독체 학습 |
 
 - 새 Whisper 체크포인트(v2 A 단계 등): `--models current,v2a --model_path v2a=ckpt_v2/A/best`.
+- 하이브리드 체크포인트의 **CTC 헤드 출력**: 경로 앞에 `ctc:` 를 붙인다. `--models v2a,v2a-ctc --model_path v2a=ckpt_v2/A/best
+  --model_path v2a-ctc=ctc:ckpt_v2/A/best`. greedy CTC 토큰(L2 와 같은 어휘, `ctc_jamo.py`)을 음절로 되돌려 음절 출력 모델과
+  똑같이 채점한다(CER·JER-L2·JER-L1·보존·은폐). 짝이 맞지 않는 토큰(초성만·중성만 등)은 낱자모로 남아 "버린 출력" 열에 잡힌다.
+  확신도가 없어 noise-only 의 마진·게이트·앱 노출은 "—"다(환각이 하나라도 있으면 노출을 0% 로 적지 않는다).
 - CTC 디코딩: 프레임 argmax → 반복 축약 → blank(`pad_token_id`) 제거. 단어 경계 `|` 와 특수 토큰은 버린다.
   매핑하지 못한 토큰은 "버린 출력/참조" 열에 나온다.
 - slplab-l2 어휘: 호환 자모 45개 + 첫가끝 자모 34개(초성 15·중성 13·종성 6)가 섞여 있다. 첫가끝 자모는 호환 자모로

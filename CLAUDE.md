@@ -182,6 +182,27 @@ PYTHONNOUSERSITE=1 CUDA_VISIBLE_DEVICES=0 python eval_v2.py --run_name <날짜> 
 # → results_v2/eval/<날짜>/summary.md · 새 체크포인트: --models current,v2a --model_path v2a=<경로>
 ```
 
+### 실행 (Phase 3 — 하이브리드 모델·A 단계)
+
+구조·CTC 어휘·저장 형식·데이터·합격 판정·서버 절차 전문: `docs/model-v2-train.md`.
+
+- 학습은 `train_v2.py`(`finetune_whisper.py` 아님). 라벨은 `label_type` 으로 분기한다: `g2p` 만 G2P 로 다시 만들고,
+  들린 대로 라벨(`human_asheard`·`synthetic_asheard`·`pseudo`)은 그대로 쓴다. label_type 없는 옛 매니페스트는
+  `--legacy_as_g2p` 일 때만 받는다.
+- KsponSpeech 는 `prepare_kspon_v2.py` 매니페스트(`data_v2/kspon`, `*`·`u/` 발화 제외)만 받는다. 현행 `kspon_dataset` 을 넣으면 멈춘다.
+- 체크포인트 `best/` 는 표준 Whisper 폴더 + `ctc_head.safetensors`·`ctc_head.json`. 변환·평가 스크립트가 그대로 읽는다.
+  CTC 헤드 출력 평가는 `eval_v2.py --model_path <이름>=ctc:<경로>`.
+- λ(`--ctc_weight`, env `CTC_WEIGHT`, 기본 0.3), GC(`--grad_ckpt`, 기본 켬)는 인자다.
+
+```bash
+python test_ctc_jamo.py              # CTC 어휘 단위 테스트 (torch 불필요)
+PYTHONNOUSERSITE=1 python test_whisper_ctc.py   # (서버) 모델 단위 테스트, CPU 몇 초
+# (서버) KsponSpeech v2 → 드라이 런 → 배선 점검 → 본 학습 → 평가: docs/model-v2-train.md §6
+PYTHONNOUSERSITE=1 CUDA_VISIBLE_DEVICES=0 python train_v2.py --require_g2pk --legacy_as_g2p \
+    --sources $Z=1,data_v2/kspon=1 --val_jsonl $Z/validation.jsonl --interferer_jsonl $Z/test.jsonl \
+    --noise_root <musan/noise> --rir_root <RIRS_NOISES/simulated_rirs> --output_dir ckpt_v2/A
+```
+
 ### 실행 (Phase 2 — 합성 오발음 B2·T2)
 
 교란 유형·기록 형식·충실도 필터·분리 규칙·서버 절차 전문: `docs/model-v2-synth.md`.

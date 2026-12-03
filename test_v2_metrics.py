@@ -254,6 +254,15 @@ class TestNoiseOnly(unittest.TestCase):
         s = M.noise_only_stats([_no_row("아", -0.8), _no_row("어", -0.81)], "syllable", -0.8)
         self.assertAlmostEqual(s["gate_pass_rate"], 0.5)          # floor 와 같으면 통과
 
+    def test_syllable_without_confidence(self):
+        # 하이브리드 모델의 CTC 헤드: 음절 출력이지만 확신도가 없다 → 노출을 0% 로 적지 않는다
+        s = M.noise_only_stats([_no_row("아", None), _no_row("", None)], "syllable", -0.8)
+        self.assertEqual(s["n_halluc"], 1)
+        self.assertIsNone(s["app_exposed_rate"])
+        self.assertIsNone(s["margin"])
+        s = M.noise_only_stats([_no_row("", None)], "syllable", -0.8)
+        self.assertEqual(s["app_exposed_rate"], 0.0)
+
     def test_ctc_uses_mapped_jamo_count(self):
         rows = [{"hyp": "ㅏ", "n_out": 1, "avg_logprob": None},
                 {"hyp": "ㄱ ㅏ", "n_out": 2, "avg_logprob": None},

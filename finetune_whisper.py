@@ -203,7 +203,7 @@ class WhisperPhoneticDataset(torch.utils.data.Dataset):
 
     def __init__(self, records, processor, augmentor=None,
                  longform_prob=0.0, longform_max_sec=28.0, longform_max_chars=180,
-                 noise_only_prob=0.0):
+                 noise_only_prob=0.0, longform_window_sec=None):
         self.records = records
         self.processor = processor
         self.augmentor = augmentor          # train split 에서만 전달 (val/test=None)
@@ -213,6 +213,7 @@ class WhisperPhoneticDataset(torch.utils.data.Dataset):
         # 순수 비음성(노이즈/무음) → 빈 라벨 비율. "비음성 = 출력 없음(EOS)" 학습으로
         # noise-only 환각을 근본 억제. 과하면 실제 발화를 조기 EOS 할 수 있어 낮게 유지.
         self.noise_only_prob = noise_only_prob
+        self.longform_window_sec = longform_window_sec
 
     def __len__(self):
         return len(self.records)
@@ -247,6 +248,11 @@ class WhisperPhoneticDataset(torch.utils.data.Dataset):
         for k in range(8):                                  # 최대 8개까지 결합
             rec = self.records[(idx + k) % n]
             a = self._load(rec)
+            # longform_window_sec: 붙이면 창(30초)을 넘는 발화는 붙이지 않는다. 기존 동작은 붙인 뒤
+            # __getitem__ 에서 30초로 잘라, 오디오에 없는 말이 라벨에 남는다. 기본 None = 기존 동작.
+            if (k > 0 and self.longform_window_sec
+                    and total_sec + len(a) / TARGET_SR > self.longform_window_sec):
+                break
             audios.append(a)
             labels.append(rec["label"])
             total_sec += len(a) / TARGET_SR
@@ -262,6 +268,23 @@ class WhisperPhoneticDataset(torch.utils.data.Dataset):
         return audio, label
 
     def __getitem__(self, idx):
+        audio, label = self._sample(idx)
+
+        # Log-mel spectrogram (Whisper feature extractor)
+        input_features = self.processor.feature_extractor(
+            audio, sampling_rate=TARGET_SR, return_tensors="np"
+        ).input_features[0]
+
+        # 라벨 토큰화 (발음 전사 텍스트)
+        labels = self.processor.tokenizer(label).input_ids
+
+        return {
+            "input_features": input_features,
+            "labels": labels,
+        }
+
+    def _sample(self, idx):
+        """(증강까지 마친 파형, 라벨). 30초로 자른 뒤의 파형이다 (model-v2 CTC 가 실제 길이를 쓴다)."""
         import random
         rec = self.records[idx]
 
@@ -286,19 +309,7 @@ class WhisperPhoneticDataset(torch.utils.data.Dataset):
         # 비음성 클립은 이미 노이즈이므로 추가 증강을 건너뛴다.
         if self.augmentor is not None and noise_only is None:
             audio = self.augmentor(audio)
-
-        # Log-mel spectrogram (Whisper feature extractor)
-        input_features = self.processor.feature_extractor(
-            audio, sampling_rate=TARGET_SR, return_tensors="np"
-        ).input_features[0]
-
-        # 라벨 토큰화 (발음 전사 텍스트)
-        labels = self.processor.tokenizer(label).input_ids
-
-        return {
-            "input_features": input_features,
-            "labels": labels,
-        }
+        return audio, label
 
 
 # ────────────────────────────────────────────
