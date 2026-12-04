@@ -203,6 +203,11 @@ PYTHONNOUSERSITE=1 CUDA_VISIBLE_DEVICES=0 python train_v2.py --require_g2pk --le
     --noise_root <musan/noise> --rir_root <RIRS_NOISES/simulated_rirs> --output_dir ckpt_v2/A
 ```
 
+### Phase 4 (다음 작업) — B′ 단계
+
+A 단계는 통과했다(`docs/model-v2-train.md` §8). 다음 작업의 확정 결정·코드 작업 목록·서버 절차·판정 기준은
+`docs/model-v2-b-plan.md` 를 먼저 읽는다. AI Hub 71469(B1)는 보류다.
+
 ### 실행 (Phase 2 — 합성 오발음 B2·T2)
 
 교란 유형·기록 형식·충실도 필터·분리 규칙·서버 절차 전문: `docs/model-v2-synth.md`.
