@@ -105,10 +105,10 @@ class TestMetrics(unittest.TestCase):
 
     def test_select_score(self):
         kw = dict(cer_base=0.0071, cer_margin=0.005)
-        ok_bad_conceal = M.select_score(0.9, 0.0120, **kw)
-        violated = M.select_score(0.0, 0.0122, **kw)
-        self.assertEqual(ok_bad_conceal, 0.9)
-        self.assertGreater(violated, ok_bad_conceal)       # 은폐 0% 라도 제약을 넘으면 뒤로 간다
+        self.assertAlmostEqual(M.select_score(0.6, 0.0120, **kw), 0.4)
+        self.assertLess(M.select_score(0.6, 0.01, **kw), M.select_score(0.5, 0.0, **kw))    # 보존율이 높은 쪽
+        # 보존 100% 라도 제약을 넘으면 보존 0% 보다 뒤로 간다
+        self.assertGreater(M.select_score(1.0, 0.0122, **kw), M.select_score(0.0, 0.0120, **kw))
 
 
 class TestLoader(unittest.TestCase):

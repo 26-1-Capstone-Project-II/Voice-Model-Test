@@ -208,7 +208,7 @@ PYTHONNOUSERSITE=1 CUDA_VISIBLE_DEVICES=0 python train_v2.py --require_g2pk --le
 결정·절차·판정 기준은 `docs/model-v2-b-plan.md` 를 먼저 읽는다. AI Hub 71469(B1)는 보류다.
 
 - B 단계 옵션: `--mix "A=5,B2=2"`(이때 `--sources` 는 그룹=경로, `--max_steps` 필수), `--val_b2_jsonl`, `--best_metric eval_select`.
-- best 선택의 CER 기준은 `--init_model` 의 `train_v2_meta.json` 에서 읽는다. 숫자를 코드에 적지 않는다.
+- best 는 B2 validation 의 디코더 **보존율**이 가장 높은 체크포인트다(은폐율 아님, 2026-12-29 결정). CER 기준은 `--init_model` 의 `train_v2_meta.json` 에서 읽는다. 숫자를 코드에 적지 않는다.
 - 옛 T2 의 수치(은폐 21.2%·23.1% 등)를 새 T2 의 수치와 직접 비교하지 않는다.
 
 ```bash

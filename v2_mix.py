@@ -144,9 +144,10 @@ def val_metrics(records, dec_texts, ctc_tokens=None):
 # ────────────────────────────────────────────
 # 4. best 선택 (Q4)
 # ────────────────────────────────────────────
-def select_score(concealed_dec, clean_cer, cer_base, cer_margin):
-    """낮을수록 좋다. 깨끗한 발화 CER 이 기준 + 여유 안이면 디코더 은폐율(0~1),
-    넘으면 1 + CER. 제약을 넘긴 체크포인트는 제약을 지킨 어떤 체크포인트보다도 뒤로 간다."""
+def select_score(preserved_dec, clean_cer, cer_base, cer_margin):
+    """낮을수록 좋다. 깨끗한 발화 CER 이 기준 + 여유 안이면 1 − 디코더 보존율(0~1),
+    넘으면 1 + CER. 제약을 넘긴 체크포인트는 제약을 지킨 어떤 체크포인트보다도 뒤로 간다.
+    은폐율을 쓰지 않는 이유: 틀린 발음을 엉뚱한 글자로 적어도(오인식) 은폐율은 낮아진다."""
     if clean_cer > cer_base + cer_margin:
         return 1.0 + clean_cer
-    return concealed_dec
+    return 1.0 - preserved_dec

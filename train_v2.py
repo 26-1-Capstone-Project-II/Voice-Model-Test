@@ -310,7 +310,7 @@ def make_trainer_class():
                     print(f"\n  📋 [{name}] 정답 {r['label'][:60]}\n       예측 {t[:60]}")
             if self.v2_select:
                 merged["eval_select"] = M.select_score(
-                    merged["eval_b2_concealed_dec"], merged["eval_zeroth_cer_dec"], **self.v2_select)
+                    merged["eval_b2_preserved_dec"], merged["eval_zeroth_cer_dec"], **self.v2_select)
             merged["eval_runtime"] = round(time.time() - t0, 1)
             self.log(merged)
             self.control = self.callback_handler.on_evaluate(self.args, self.state, self.control, merged)
@@ -404,7 +404,7 @@ def main():
         if not args.val_b2_jsonl:
             raise SystemExit("❌ --best_metric eval_select 에는 --val_b2_jsonl 이 필요하다")
         args.select_cer_base = resolve_cer_base(args)
-        print(f"🎯 best = B2 validation 디코더 은폐율, 단 Zeroth CER ≤ {args.select_cer_base:.4f} + {args.select_cer_margin}")
+        print(f"🎯 best = B2 validation 디코더 보존율이 가장 높은 것, 단 Zeroth CER ≤ {args.select_cer_base:.4f} + {args.select_cer_margin}")
 
     # ── G2P 규약 ──
     from g2p_label_cache import _engine_name, build_label_map, g2p_signature
@@ -589,7 +589,7 @@ def main():
                       "alloc_retries": torch.cuda.memory_stats().get("num_alloc_retries")}
     best_step = int(str(trainer.state.best_model_checkpoint or "-0").rsplit("-", 1)[-1])
     best_log = next((h for h in trainer.state.log_history if h.get("step") == best_step and "eval_loss" in h), {})
-    if args.best_metric == "eval_select" and (trainer.state.best_metric or 0) >= 1:
+    if args.best_metric == "eval_select" and (trainer.state.best_metric or 0) > 1:
         print(f"⚠️ CER 제약을 지킨 체크포인트가 하나도 없다 (eval_select {trainer.state.best_metric:.4f}). best 는 규칙상 불합격이다")
     meta["best"] = {"metric": args.best_metric, "value": trainer.state.best_metric,
                     "zeroth_cer_dec": best_log.get("eval_zeroth_cer_dec"),       # 다음 단계의 CER 기준 (resolve_cer_base)

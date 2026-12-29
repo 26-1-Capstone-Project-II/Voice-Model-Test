@@ -31,7 +31,7 @@ Q1~Q6 은 2026-12-04 에 확정했다. **개정**은 옛 A 의 값을 기준으�
 | Q1 | B1 을 기다리지 않고 **B′(A 재생 + B2)** 를 먼저 돌린다 (계획서 절제 "L2 제외"와 같은 구성) |
 | Q2 | B2 는 외래어 코퍼스 + **melo 한 목소리**로 시작. B2 validation 만 좋아지고 T2 가 그대로면(과적합 신호) TTS 엔진을 더한다 |
 | Q3 | 비율 **A : B2 = 5 : 2** |
-| Q4 | best = **B2 validation 의 디코더 은폐율**(L2, 낮을수록). 단 Zeroth validation CER 이 A 보다 0.005 넘게 나쁜 체크포인트는 제외. **개정:** 기준값은 새 A 의 `train_v2_meta.json` 에서 읽는다(옛 A 는 0.0071 이었다) |
+| Q4 | best = **B2 validation 의 디코더 보존율**(L2, 높을수록. 2026-12-29 은폐율에서 변경: 엉뚱한 글자로 적어도 은폐율은 낮아진다). 단 Zeroth validation CER 이 A 보다 0.005 넘게 나쁜 체크포인트는 제외. **개정:** 기준값은 새 A 의 `train_v2_meta.json` 에서 읽는다(옛 A 는 0.0071 이었다) |
 | Q5 | T1 CER: **current(0.037) 이하 필수**, A + 0.005 이내 목표. **개정:** 새 A 의 T1 CER 로 계산한다(옛 A 0.015 → 0.020) |
 | Q6 | **A-λ0 대조군**(whisper-small 에서, λ=0, A 와 같은 데이터·예산)을 돌린다 |
 
@@ -54,7 +54,7 @@ Q1~Q6 은 2026-12-04 에 확정했다. **개정**은 옛 A 의 값을 기준으�
 | 비율 샘플러: `--mix "A=5,B2=2"`, `--sources "A=…,A=…,B2=…"`. 연속 7개마다 정확히 5:2, 그룹 안 한 바퀴 내 중복 없음 | [v2_mix.py](../v2_mix.py) `mix_schedule` |
 | long-form 은 같은 소스끼리만. `finetune_whisper.py` 기본 동작은 그대로 | `SameSourceNeighbors`, `V2Dataset` |
 | 검증셋 둘(`--val_jsonl`, `--val_b2_jsonl`): 디코더 CER·JER-L2, CTC JER-L2, B2 의 은폐·보존·오인식률 | `val_metrics`, `HybridTrainer.evaluate` |
-| best 선택 `--best_metric eval_select`: 제약 안이면 은폐율, 넘으면 1 + CER. 조기 종료도 같은 값을 본다 | `select_score` |
+| best 선택 `--best_metric eval_select`: 제약 안이면 1 − 보존율, 넘으면 1 + CER(낮을수록 좋음). 조기 종료도 같은 값을 본다 | `select_score` |
 | 학습·검증 발화가 겹치면 시작 전에 중단 | [train_v2.py](../train_v2.py) |
 | 테스트 | [test_train_v2.py](../test_train_v2.py), [test_whisper_ctc.py](../test_whisper_ctc.py)(배치 안 패딩) |
 
