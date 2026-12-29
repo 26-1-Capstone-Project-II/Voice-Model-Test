@@ -3,18 +3,17 @@
 이 리포는 Whisper 한국어 **발음 전사** 모델의 학습/증강/CoreML 변환(Python) 쪽이다.
 (iOS 앱 On-Voice 는 별도 리포. 화자 게이트 등 앱 측 코드는 여기에 없다.)
 
-## 작업 환경 — 이 PC 는 편집 전용, 학습·측정은 서버
+## 작업 환경 — 로컬 PC 에서 학습 (2026-12-29 서버 종료)
 
-- 이 Windows PC 는 코드·문서 편집 전용이다. **학습, GPU 측정, 학습용 환경 설치(venv·CUDA torch·
-  모델·데이터 다운로드)를 이 PC 에서 하지 않는다**(용량 문제, 2026-11-30 결정).
-- 학습 서버는 Linux 이고, 사용자가 SSH 로 접속해 명령을 직접 실행한다.
-  - 작업 경로 `~/mingly_workspace/Voice-Model-Test`, 파이썬 환경 `conda activate mingly`
-  - 학습은 tmux 세션에서 돈다(`tmux attach -t whisper_train`). GPU 를 쓰기 전에 `nvidia-smi` 로
-    다른 학습이 돌고 있는지 확인한다.
-- 서버에서 할 일은 **복사해 붙일 수 있는 명령 묶음**으로 정리해 사용자에게 주고,
-  출력이나 `summary.md` 를 받아 반영한다.
-- 서버 코드는 git 으로 맞춘다(브랜치 push → 서버에서 fetch). 서버 폴더가 리포 최신과 다를 수 있으니
-  먼저 `git log -1` 로 확인한다. 학습이 돌고 있는 폴더의 파일은 바꾸지 말고 `git worktree` 로 따로 받는다.
+학습 서버(RTX 3080)를 더 쓸 수 없다. 서버의 체크포인트·데이터는 회수하지 못했다. 전체 절차: `docs/local-setup.md`.
+
+- **이 PC(RTX 4060 Laptop 8GB, 여유 약 100GB)** 에서 학습·평가·합성을 한다. 편집은 Windows 폴더, 실행은 WSL2 Ubuntu 의
+  `~/mingly_workspace/Voice-Model-Test-v2`(`conda activate mingly`)에서 한다. 다른 문서의 "(서버)" 명령은 여기서 같은 경로로 실행한다.
+- **다른 PC(GTX 1660 Super, 여유 약 400GB)** 는 AI Hub 원본 보관·전처리·백업용이다. 학습에 쓰지 않는다.
+- 디스크가 제약이다. 큰 다운로드·설치 전에 크기와 남는 용량을 먼저 알린다. AI Hub 원본은 이 PC 에 두지 않는다.
+- GPU 는 한 장이다. 학습과 합성·평가를 동시에 돌리지 않는다. 시작 전에 `nvidia-smi` 를 확인한다.
+- 런이 끝나면 `best/`, 시험셋(음성 포함), 평가 결과를 다른 PC 에 복사한다.
+- torch 는 2.5.1 로 고정한다(2.6 이상은 transformers 4.46.3 의 이어 학습이 깨진다).
 
 ## 경쟁 화자 증강(Competing-Speaker Augmentation) 워크스트림
 
@@ -99,7 +98,7 @@ babble 도 같은 held-out(test) 풀에서 합성하므로 라벨 무결성이 �
 목적: 틀린 발음을 틀린 대로 적는 발음 전사 모델(구어로 소통하는 청각장애인 대상)로 다시 만든다.
 현행 모델은 "정상 발음 → 표준 발음 표기"만 배웠고, 오발음 보존은 측정된 적이 없다.
 기준 문서: `docs/model-v2-plan.md` (판정 기준·시험셋·데이터·단계). 환경 실측: `docs/model-v2-env.md`.
-브랜치: `feat/model-v2`. 학습 서버: RTX 3080 10GB 2장(v2 설계·실측 기준은 1장).
+브랜치: `feat/model-v2`. 학습 장비: RTX 4060 Laptop 8GB(`docs/local-setup.md`). 옛 실측 기준은 RTX 3080 서버.
 
 ### 기존 절대 원칙과의 관계
 
@@ -115,8 +114,8 @@ babble 도 같은 held-out(test) 풀에서 합성하므로 라벨 무결성이 �
   - 평가 게이트(깨끗한 발화 무회귀, DER 금지, 재학습마다 noise-only 환각 avgLogProb 와
     `confidenceFloor`(-0.8)의 마진 기록)
   - 하드코딩 금지(확률·SIR·임계값·CTC 가중치 λ 는 생성자 인자/CLI/env)
-- `finetune_whisper.py` 상단의 `torch.backends.cudnn.enabled = False` 는 서버 CUDA/cuDNN 불일치
-  우회다. 서버에서 재확인하기 전에는 켜지 않는다(확인 방법: `docs/model-v2-env.md`).
+- `finetune_whisper.py` 상단의 `torch.backends.cudnn.enabled = False` 는 옛 서버의 CUDA/cuDNN 불일치
+  우회다. 로컬에서도 그대로 둔다. 꺼 둔 비용은 작다(`docs/model-v2-env.md` §6).
 
 ### 라벨 규약 v2 (계획서 §3.1 요약)
 
@@ -151,7 +150,7 @@ JSONL 기존 필드(`wav_path`, `transcript`, `label`, `duration`)에 아래를 
 ### AI Hub 데이터 — 커밋·반출 금지
 
 - AI Hub 데이터(KsponSpeech, 71469, 608, 71434)는 **원본이든 가공본이든 커밋하지 않는다.**
-  wav·jsonl·라벨·화자 메타 등 발화 단위 파생물을 모두 포함한다. 서버 밖으로도 내보내지 않는다.
+  wav·jsonl·라벨·화자 메타 등 발화 단위 파생물을 모두 포함한다. 사용자의 학습 PC 두 대 밖으로 내보내지 않는다(클라우드·메신저 금지).
   반출 대상은 모델 가중치뿐이다. 집계 통계(혼동 행렬 등)는 커밋 전에 사람이 확인한다.
 - 경로 규칙(모두 `.gitignore` 처리됨): AI Hub 원본 `aihub_raw/`, v2 가공 데이터·시험셋 `data_v2/`,
   결과·실측 `results_v2/`, 실험·절제 체크포인트 `ckpt_v2/`, 안심존 반입 묶음 `safezone_bundle*/`.
@@ -203,10 +202,18 @@ PYTHONNOUSERSITE=1 CUDA_VISIBLE_DEVICES=0 python train_v2.py --require_g2pk --le
     --noise_root <musan/noise> --rir_root <RIRS_NOISES/simulated_rirs> --output_dir ckpt_v2/A
 ```
 
-### Phase 4 (다음 작업) — B′ 단계
+### Phase 4 (진행 중) — A 재학습 → B′ 단계
 
-A 단계는 통과했다(`docs/model-v2-train.md` §8). 다음 작업의 확정 결정·코드 작업 목록·서버 절차·판정 기준은
-`docs/model-v2-b-plan.md` 를 먼저 읽는다. AI Hub 71469(B1)는 보류다.
+옛 A 는 통과했지만(`docs/model-v2-train.md` §8) 체크포인트를 잃어 다시 학습한다. T2 도 다시 만들고 기준선을 다시 잰다.
+결정·절차·판정 기준은 `docs/model-v2-b-plan.md` 를 먼저 읽는다. AI Hub 71469(B1)는 보류다.
+
+- B 단계 옵션: `--mix "A=5,B2=2"`(이때 `--sources` 는 그룹=경로, `--max_steps` 필수), `--val_b2_jsonl`, `--best_metric eval_select`.
+- best 선택의 CER 기준은 `--init_model` 의 `train_v2_meta.json` 에서 읽는다. 숫자를 코드에 적지 않는다.
+- 옛 T2 의 수치(은폐 21.2%·23.1% 등)를 새 T2 의 수치와 직접 비교하지 않는다.
+
+```bash
+python test_train_v2.py              # 샘플러·라벨 분기·검증 지표·Trainer 배선 (CPU, 약 10초)
+```
 
 ### 실행 (Phase 2 — 합성 오발음 B2·T2)
 

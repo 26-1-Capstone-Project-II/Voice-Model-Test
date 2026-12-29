@@ -1,5 +1,8 @@
 # model-v2 학습 환경 실측 (Phase 0)
 
+> **2026-12-29:** 학습 서버를 더 쓸 수 없다. 아래 서버 절차는 로컬 WSL2 에서 같은 경로로 실행한다(`docs/local-setup.md`).
+> §3 의 RTX 4060 Laptop 실측이 이제 실제 학습 장비의 값이다.
+
 - 작성일: 2026-11-30
 - 기준 문서: `docs/model-v2-plan.md` §4·§5·§7(Phase 0)
 - 측정 스크립트: [bench_train_memory.py](../bench_train_memory.py)

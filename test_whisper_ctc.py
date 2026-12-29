@@ -94,6 +94,21 @@ class TestWhisperCTC(unittest.TestCase):
         l2 = self.model.ctc_loss(enc2, b["ctc_targets"], b["ctc_target_lengths"], b["ctc_input_lengths"])
         self.assertTrue(torch.allclose(l1, l2))
 
+    def test_ctc_ignores_padding_inside_batch(self):
+        """배치 안 짧은 샘플의 패딩 프레임(자기 길이 ~ 배치 최대 길이)도 손실에 들어가지 않는다."""
+        self.model.set_ctc(1.0, dropout=0.0)
+        b = batch()
+        short, longest = b["ctc_input_lengths"][1].item(), b["ctc_input_lengths"].max().item()
+        self.assertLess(short, longest)
+        enc = torch.randn(2, 1500, self.cfg.d_model)
+        a = (b["ctc_targets"], b["ctc_target_lengths"], b["ctc_input_lengths"])
+        l1 = self.model.ctc_loss(enc, *a)
+        enc2 = enc.clone()
+        enc2[1, short:longest] = torch.randn(longest - short, self.cfg.d_model) * 50
+        self.assertTrue(torch.allclose(l1, self.model.ctc_loss(enc2, *a)))
+        enc2[1, short - 1] += 50                                         # 자기 길이 안을 바꾸면 달라진다
+        self.assertFalse(torch.allclose(l1, self.model.ctc_loss(enc2, *a)))
+
     def test_empty_target_finite(self):
         self.model.set_ctc(0.5, dropout=0.0)
         enc = torch.randn(1, 1500, self.cfg.d_model)

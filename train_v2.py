@@ -4,7 +4,7 @@ train_v2.py — model-v2 학습 (whisper-small + CTC 자모 헤드, 전체 미�
 기준: docs/model-v2-plan.md §4(모델)·§5(학습 단계), 사용법: docs/model-v2-train.md
 
 A 단계(Phase 3):  openai/whisper-small → Zeroth(A1) + KsponSpeech v2(A2), G2P 라벨, 기존 증강 전부.
-B 단계 이후:       --init_model <A 의 best> 로 이어서, 소스와 배수만 바꾼다.
+B 단계 이후:       --init_model <A 의 best> 로 이어서, 소스와 비율(--mix)을 바꾼다. docs/model-v2-b-plan.md
 
 라벨 (§3.1, CLAUDE.md "라벨 규약 v2")
   - label_type=g2p            → label = G2P(transcript) 를 다시 만든다(g2p_label_cache, T1 과 같은 규약).
@@ -40,6 +40,7 @@ import torch
 
 import finetune_whisper as fw          # import 시 cuDNN 비활성화가 학습과 똑같이 적용된다
 import ctc_jamo as J
+import v2_mix as M
 
 ROOT = Path(__file__).resolve().parent
 ASHEARD_TYPES = ("human_asheard", "synthetic_asheard", "pseudo")
@@ -127,6 +128,7 @@ def load_source(path, legacy_as_g2p, g2p_needed_cb):
             kspon_meta = check_kspon_manifest(path)
         rec = {"wav_path": obj["wav_path"], "transcript": (obj.get("transcript") or "").strip(),
                "label": (obj.get("label") or "").strip(), "label_type": lt,
+               "canonical": (obj.get("canonical") or "").strip(),
                "source": obj.get("source") or path.parent.name, "duration": dur}
         if lt == "g2p":
             if not rec["transcript"]:
@@ -183,7 +185,15 @@ def git_info():
 # 2. Dataset · Collator
 # ────────────────────────────────────────────
 class V2Dataset(fw.WhisperPhoneticDataset):
-    """기존 Dataset(증강·long-form·소음만 클립 그대로) + CTC 타깃과 실제 길이 프레임 수."""
+    """기존 Dataset(증강·long-form·소음만 클립 그대로) + CTC 타깃과 실제 길이 프레임 수.
+    long-form 은 같은 source 끼리만 잇는다(합성음과 실제 발화가 한 클립에 붙지 않게)."""
+
+    def __init__(self, records, *a, **k):
+        super().__init__(records, *a, **k)
+        self._neighbors = M.SameSourceNeighbors(records)
+
+    def _longform_candidates(self, idx):
+        return self._neighbors.candidates(idx, 8)
 
     def __getitem__(self, idx):
         audio, label = self._sample(idx)
@@ -234,22 +244,141 @@ def configure_model(model, processor, args):
 
 
 def make_trainer_class():
+    from torch.utils.data import SequentialSampler
     from transformers import Seq2SeqTrainer
 
     class HybridTrainer(Seq2SeqTrainer):
-        """로그에 디코더 CE·CTC 손실을 따로 남긴다 (train: loss_ce/loss_ctc, eval: eval_loss_ce/eval_loss_ctc).
-        평가 지표 dict 를 그 자리에서 고치므로 metric_for_best_model 로도 쓸 수 있다."""
+        """로그에 디코더 CE·CTC 손실을 따로 남기고(loss_ce/loss_ctc), 검증셋 여러 개를 한 번의 평가로 묶는다.
+
+        v2_val      [(이름, V2Dataset)]. 지표는 eval_<이름>_*. 첫 번째 셋의 손실·CER 은 eval_loss_ce·eval_cer 로도 남는다.
+        v2_select   {"cer_base", "cer_margin"} 이면 eval_select(v2_mix.select_score) 를 더한다.
+        v2_in_order True 면 학습 데이터를 섞지 않는다(비율 샘플링은 순서가 이미 정해져 있다)."""
+
+        v2_val, v2_select, v2_in_order = (), None, False
+        _ctc_out = None
+
+        def _get_train_sampler(self, *a, **k):
+            if self.v2_in_order:
+                return SequentialSampler(self.train_dataset)
+            return super()._get_train_sampler(*a, **k)
 
         def log(self, logs, *a, **k):
             m = self.accelerator.unwrap_model(self.model)
-            if hasattr(m, "pop_loss_parts"):
-                if "eval_loss" in logs:
-                    logs.update({"eval_" + kk: v for kk, v in m.pop_loss_parts("eval").items()})
-                elif "loss" in logs:
-                    logs.update(m.pop_loss_parts("train"))
+            if "loss" in logs and "eval_loss" not in logs:
+                logs.update(m.pop_loss_parts("train"))
             super().log(logs, *a, **k)
 
+        def prediction_step(self, model, inputs, prediction_loss_only, ignore_keys=None, **gen_kwargs):
+            out = super().prediction_step(model, inputs, prediction_loss_only, ignore_keys=ignore_keys, **gen_kwargs)
+            m = self.accelerator.unwrap_model(model)
+            if self._ctc_out is not None and m.ctc_weight > 0:
+                inp = self._prepare_inputs(inputs)
+                with torch.no_grad(), self.compute_loss_context_manager():
+                    enc = m.model.encoder(inp["input_features"]).last_hidden_state
+                    ids = m.ctc_logits(enc).argmax(-1).cpu()
+                for row, n in zip(ids, inp["ctc_input_lengths"].tolist()):
+                    self._ctc_out.append(J.collapse(row[:n].tolist()))
+            return out
+
+        def evaluate(self, eval_dataset=None, ignore_keys=None, metric_key_prefix="eval", **gen_kwargs):
+            """검증셋마다 evaluation_loop 를 돌고 지표를 하나로 합쳐 한 번만 로그·콜백에 넘긴다.
+            셋마다 콜백을 부르면 조기 종료가 best 지표 없는 부분 결과를 본다."""
+            self._gen_kwargs = {"max_length": self.args.generation_max_length, "num_beams": 1, **gen_kwargs}
+            self.gather_function = self.accelerator.gather
+            m = self.accelerator.unwrap_model(self.model)
+            tok = self.v2_tokenizer
+            merged, t0 = {}, time.time()
+            for k, (name, ds) in enumerate(self.v2_val):
+                m.pop_loss_parts("eval")
+                self._ctc_out = []
+                pre = f"eval_{name}"
+                res = self.evaluation_loop(self.get_eval_dataloader(ds), description=f"Evaluation {name}",
+                                           prediction_loss_only=False, ignore_keys=ignore_keys, metric_key_prefix=pre)
+                pred = res.predictions.copy()
+                pred[pred < 0] = tok.pad_token_id
+                texts = tok.batch_decode(pred, skip_special_tokens=True)
+                vm = M.val_metrics(ds.records, texts, self._ctc_out if m.ctc_weight > 0 else None)
+                self._ctc_out = None
+                vm.update(m.pop_loss_parts("eval"))
+                merged.update({f"{pre}_{kk}": v for kk, v in vm.items()})
+                merged[f"{pre}_loss"] = res.metrics[f"{pre}_loss"]
+                if k == 0:
+                    merged["eval_loss"] = merged[f"{pre}_loss"]
+                    merged["eval_cer"] = vm["cer_dec"]
+                    merged.update({"eval_" + kk: vm[kk] for kk in ("loss_ce", "loss_ctc") if kk in vm})
+                for r, t in list(zip(ds.records, texts))[:3]:
+                    print(f"\n  📋 [{name}] 정답 {r['label'][:60]}\n       예측 {t[:60]}")
+            if self.v2_select:
+                merged["eval_select"] = M.select_score(
+                    merged["eval_b2_concealed_dec"], merged["eval_zeroth_cer_dec"], **self.v2_select)
+            merged["eval_runtime"] = round(time.time() - t0, 1)
+            self.log(merged)
+            self.control = self.callback_handler.on_evaluate(self.args, self.state, self.control, merged)
+            return merged
+
     return HybridTrainer
+
+
+def resolve_cer_base(args):
+    """best 선택의 깨끗한 발화 CER 기준. 인자가 없으면 이어받는 모델(A)의 기록에서 읽는다."""
+    if args.select_cer_base is not None:
+        return args.select_cer_base
+    p = Path(args.init_model or "") / "train_v2_meta.json"
+    if args.init_model and p.exists():
+        v = (json.loads(p.read_text(encoding="utf-8")).get("best") or {}).get("zeroth_cer_dec")
+        if v is not None:
+            return float(v)
+    raise SystemExit(f"❌ --best_metric eval_select 에는 A 의 Zeroth validation CER 이 필요하다. {p} 의 "
+                     f"best.zeroth_cer_dec 가 없으면 --select_cer_base 로 준다")
+
+
+def build_trainer(model, processor, args, train_ds, val_sets, eval_steps, use_cpu=False):
+    from transformers import EarlyStoppingCallback, Seq2SeqTrainingArguments
+    targs = Seq2SeqTrainingArguments(
+        output_dir=str(args.output_dir),
+        per_device_train_batch_size=args.batch_size,
+        per_device_eval_batch_size=args.batch_size,
+        gradient_accumulation_steps=args.grad_accum,
+        num_train_epochs=args.num_epochs,
+        max_steps=args.max_steps if args.max_steps > 0 else -1,
+        learning_rate=args.lr,
+        warmup_ratio=args.warmup_ratio,
+        weight_decay=0.01,
+        max_grad_norm=1.0,
+        fp16=args.precision == "fp16",
+        bf16=args.precision == "bf16",
+        gradient_checkpointing=args.grad_ckpt,
+        predict_with_generate=True,
+        generation_max_length=args.gen_max_length,
+        eval_strategy="steps",
+        eval_steps=eval_steps,
+        save_strategy="steps",
+        save_steps=eval_steps,
+        logging_steps=args.logging_steps,
+        load_best_model_at_end=True,
+        metric_for_best_model=args.best_metric,
+        greater_is_better=False,
+        save_total_limit=args.save_total_limit,
+        report_to="none",
+        dataloader_num_workers=args.num_workers,
+        # False 필수: 기본(True)이면 Trainer 가 forward 인자에 없는 키(ctc_input_length)를 collator 앞에서 지운다
+        remove_unused_columns=False,
+        label_names=["labels"],
+        seed=args.seed,
+        use_cpu=use_cpu,
+    )
+    collator = V2Collator(processor=processor, decoder_start_token_id=model.config.decoder_start_token_id)
+    trainer = make_trainer_class()(
+        model=model, args=targs, train_dataset=train_ds, eval_dataset=val_sets[0][1], data_collator=collator,
+        processing_class=processor.feature_extractor,
+        callbacks=[EarlyStoppingCallback(early_stopping_patience=args.early_stopping_patience)],
+    )
+    trainer.v2_val = val_sets
+    trainer.v2_tokenizer = processor.tokenizer
+    trainer.v2_in_order = bool(args.mix)
+    if args.best_metric == "eval_select":
+        trainer.v2_select = {"cer_base": args.select_cer_base, "cer_margin": args.select_cer_margin}
+    return trainer
 
 
 # ────────────────────────────────────────────
@@ -259,6 +388,23 @@ def main():
     args = parse_args()
     t_start = time.time()
     out_dir = Path(args.output_dir)
+
+    # ── 인자 조합 (오래 걸리는 단계 앞에서 멈춘다) ──
+    try:
+        mix = M.parse_mix(args.mix)
+        sources = ([(g, parse_sources(p)[0][0], 1) for g, p in M.parse_group_sources(args.sources)] if mix
+                   else [(None, p, m) for p, m in parse_sources(args.sources)])
+    except ValueError as e:
+        raise SystemExit(f"❌ {e}")
+    if not sources:
+        raise SystemExit("❌ --sources 가 비었다")
+    if mix and args.max_steps <= 0:
+        raise SystemExit("❌ --mix 에는 --max_steps 가 필요하다 (비율 샘플링에는 에폭이 없다)")
+    if args.best_metric == "eval_select":
+        if not args.val_b2_jsonl:
+            raise SystemExit("❌ --best_metric eval_select 에는 --val_b2_jsonl 이 필요하다")
+        args.select_cer_base = resolve_cer_base(args)
+        print(f"🎯 best = B2 validation 디코더 은폐율, 단 Zeroth CER ≤ {args.select_cer_base:.4f} + {args.select_cer_margin}")
 
     # ── G2P 규약 ──
     from g2p_label_cache import _engine_name, build_label_map, g2p_signature
@@ -285,22 +431,34 @@ def main():
 
     # ── 데이터 ──
     print("\n📂 학습 소스")
-    sources = parse_sources(args.sources)
-    if not sources:
-        raise SystemExit("❌ --sources 가 비었다")
-    train, src_report = [], []
-    for path, mult in sources:
+    train, src_report, groups = [], [], {}
+    for group, path, mult in sources:
         recs, st, kmeta = load_source(path, args.legacy_as_g2p, g2p_cb)
         hours = sum(r["duration"] for r in recs) / 3600
-        src_report.append({"path": str(path), "mult": mult, "hours": round(hours, 2), "stats": st,
+        src_report.append({"path": str(path), "group": group, "mult": mult, "hours": round(hours, 2), "stats": st,
                            "ctc": ctc_stats(recs), "kspon_prep": kmeta and {
                                k: kmeta.get(k) for k in ("drop_markers", "dropped", "n_written", "g2p_signature")}})
         if kmeta and kmeta.get("g2p_signature") not in (None, sig):
             print(f"  ⚠️ {path}: 전처리 때 G2P 지문({kmeta.get('g2p_signature')})이 지금({sig})과 다름 — "
                   f"label_type=g2p 라 지금 규약으로 다시 만든다")
-        train.extend(recs * mult)
-        print(f"  · {path}: {len(recs):,}개 × {mult} ({hours:.1f}시간) {st}")
-    random.Random(args.seed).shuffle(train)
+        if mix:
+            groups.setdefault(group, []).extend(recs)
+        else:
+            train.extend(recs * mult)
+        print(f"  · {f'[{group}] ' if mix else ''}{path}: {len(recs):,}개 × {mult} ({hours:.1f}시간) {st}")
+    mix_info = None
+    if mix:
+        sizes = {g: len(v) for g, v in groups.items()}
+        try:
+            sched = M.mix_schedule(sizes, mix, args.max_steps * args.batch_size * args.grad_accum, args.seed)
+        except ValueError as e:
+            raise SystemExit(f"❌ {e}")
+        train = [groups[g][i] for g, i in sched]
+        mix_info = {"spec": mix, "actual": M.mix_report(sched, sizes)}
+        for g, v in mix_info["actual"].items():
+            print(f"  ⚖️ {g}: {v['n']:,}개({v['share']:.1%}) — 풀 {v['pool']:,}개를 {v['passes']}바퀴")
+    else:
+        random.Random(args.seed).shuffle(train)
     if args.max_samples > 0:
         train = train[:args.max_samples]
     comp = Counter(r["source"] for r in train)
@@ -310,11 +468,25 @@ def main():
     val, val_st, _ = load_source(val_path, args.legacy_as_g2p, g2p_cb)
     val = val[:args.max_val]
     print(f"  ✅ validation {len(val):,}개 ({val_path})")
+    vals = [("zeroth", val)]
+    if args.val_b2_jsonl:
+        b2_path = Path(os.path.expanduser(args.val_b2_jsonl))
+        b2, b2_st, _ = load_source(b2_path, False, g2p_cb)
+        b2 = b2[:args.max_val]
+        n_sites = M.val_metrics(b2, [r["label"] for r in b2]).get("n_sites", 0) if b2 else 0
+        if not n_sites:
+            raise SystemExit(f"❌ {b2_path}: 교란 자리가 0개다. canonical 이 있는 synthetic_asheard 매니페스트여야 한다")
+        vals.append(("b2", b2))
+        print(f"  ✅ B2 validation {len(b2):,}개, 교란 자리 {n_sites:,}개 ({b2_path})")
 
     pool_path = Path(os.path.expanduser(args.interferer_jsonl))
     pool = [o["wav_path"] for o in read_jsonl(pool_path) if o.get("wav_path")] if pool_path.exists() else []
     norm = lambda p: os.path.realpath(os.path.expanduser(p))          # noqa: E731
-    overlap = {norm(p) for p in pool} & ({norm(r["wav_path"]) for r in train} | {norm(r["wav_path"]) for r in val})
+    train_wavs = {norm(p) for p in {r["wav_path"] for r in train}}
+    val_wavs = {norm(r["wav_path"]) for _, v in vals for r in v}
+    if train_wavs & val_wavs:
+        raise SystemExit(f"❌ 학습과 검증에 같은 발화가 {len(train_wavs & val_wavs)}개 있다. 예: {next(iter(train_wavs & val_wavs))}")
+    overlap = {norm(p) for p in pool} & (train_wavs | val_wavs)
     if overlap:
         raise SystemExit(f"❌ 간섭 화자 풀과 학습·검증 발화가 {len(overlap)}개 겹친다 (held-out 원칙). 예: {next(iter(overlap))}")
     print(f"  ✅ 간섭 화자 풀 {len(pool):,}개 ({pool_path}) — 학습·검증과 겹침 없음")
@@ -349,8 +521,10 @@ def main():
         "started": datetime.datetime.now().isoformat(timespec="seconds"), "command": " ".join(sys.argv),
         "args": vars(args), "git": git_info(), "g2p_engine": engine, "g2p_signature": sig,
         "t1_g2p_signature": t1_sig, "ctc_vocab_signature": J.vocab_signature(),
-        "sources": src_report, "train_n": len(train), "train_composition": dict(comp),
+        "sources": src_report, "train_n": len(train), "train_composition": dict(comp), "mix": mix_info,
         "validation": {"path": str(val_path), "n": len(val), "stats": val_st},
+        "validation_b2": {"path": str(b2_path), "n": len(b2), "stats": b2_st, "n_sites": n_sites}
+        if args.val_b2_jsonl else None,
         "interferer_pool": {"path": str(pool_path), "n": len(pool)}, "ctc_train": ctc_all,
         "augmentor": aug_info,
     }
@@ -373,7 +547,7 @@ def main():
     if torch.cuda.device_count() > 1:
         raise SystemExit(f"❌ GPU {torch.cuda.device_count()}장이 보인다. CUDA_VISIBLE_DEVICES=0 처럼 한 장만 준다")
 
-    from transformers import Seq2SeqTrainingArguments, EarlyStoppingCallback, WhisperProcessor, set_seed
+    from transformers import WhisperProcessor, set_seed
     import whisper_ctc as W
     set_seed(args.seed)
 
@@ -393,50 +567,12 @@ def main():
     train_ds = V2Dataset(train, processor, augmentor=augmentor, longform_prob=args.longform_prob,
                          longform_max_sec=args.longform_max_sec, noise_only_prob=args.noise_only_prob,
                          longform_window_sec=30.0)
-    val_ds = V2Dataset(val, processor, augmentor=None)
-    collator = V2Collator(processor=processor, decoder_start_token_id=model.config.decoder_start_token_id)
+    val_sets = [(name, V2Dataset(v, processor, augmentor=None)) for name, v in vals]
 
     eff = args.batch_size * args.grad_accum
     steps_per_epoch = max(1, len(train) // eff)
     eval_steps = args.eval_steps or max(500, steps_per_epoch // 2)
-    targs = Seq2SeqTrainingArguments(
-        output_dir=str(out_dir),
-        per_device_train_batch_size=args.batch_size,
-        per_device_eval_batch_size=args.batch_size,
-        gradient_accumulation_steps=args.grad_accum,
-        num_train_epochs=args.num_epochs,
-        max_steps=args.max_steps if args.max_steps > 0 else -1,
-        learning_rate=args.lr,
-        warmup_ratio=args.warmup_ratio,
-        weight_decay=0.01,
-        max_grad_norm=1.0,
-        fp16=args.precision == "fp16",
-        bf16=args.precision == "bf16",
-        gradient_checkpointing=args.grad_ckpt,
-        predict_with_generate=True,
-        generation_max_length=fw.MAX_LABEL_LEN,
-        eval_strategy="steps",
-        eval_steps=eval_steps,
-        save_strategy="steps",
-        save_steps=eval_steps,
-        logging_steps=args.logging_steps,
-        load_best_model_at_end=True,
-        metric_for_best_model=args.best_metric,
-        greater_is_better=False,
-        save_total_limit=args.save_total_limit,
-        report_to="none",
-        dataloader_num_workers=args.num_workers,
-        # False 필수: 기본(True)이면 Trainer 가 forward 인자에 없는 키(ctc_input_length)를 collator 앞에서 지운다
-        remove_unused_columns=False,
-        label_names=["labels"],
-        seed=args.seed,
-    )
-    Trainer = make_trainer_class()
-    trainer = Trainer(
-        model=model, args=targs, train_dataset=train_ds, eval_dataset=val_ds, data_collator=collator,
-        compute_metrics=fw.make_compute_metrics(processor), processing_class=processor.feature_extractor,
-        callbacks=[EarlyStoppingCallback(early_stopping_patience=args.early_stopping_patience)],
-    )
+    trainer = build_trainer(model, processor, args, train_ds, val_sets, eval_steps)
 
     out_dir.mkdir(parents=True, exist_ok=True)
     meta_path = out_dir / "train_v2_meta.json"
@@ -451,7 +587,13 @@ def main():
     meta["memory"] = {"peak_alloc_gib": torch.cuda.max_memory_allocated() / GIB,
                       "peak_reserved_gib": torch.cuda.max_memory_reserved() / GIB,
                       "alloc_retries": torch.cuda.memory_stats().get("num_alloc_retries")}
+    best_step = int(str(trainer.state.best_model_checkpoint or "-0").rsplit("-", 1)[-1])
+    best_log = next((h for h in trainer.state.log_history if h.get("step") == best_step and "eval_loss" in h), {})
+    if args.best_metric == "eval_select" and (trainer.state.best_metric or 0) >= 1:
+        print(f"⚠️ CER 제약을 지킨 체크포인트가 하나도 없다 (eval_select {trainer.state.best_metric:.4f}). best 는 규칙상 불합격이다")
     meta["best"] = {"metric": args.best_metric, "value": trainer.state.best_metric,
+                    "zeroth_cer_dec": best_log.get("eval_zeroth_cer_dec"),       # 다음 단계의 CER 기준 (resolve_cer_base)
+                    "metrics": {k: v for k, v in best_log.items() if k.startswith("eval_")},
                     "checkpoint": trainer.state.best_model_checkpoint, "global_step": trainer.state.global_step}
     meta["log_history"] = trainer.state.log_history
     meta["finished"] = datetime.datetime.now().isoformat(timespec="seconds")
@@ -476,7 +618,11 @@ def parse_args():
     ap.add_argument("--sources", default="zeroth_dataset=1,data_v2/kspon=1",
                     help="학습 매니페스트(폴더면 train.jsonl)=배수, 콤마 구분")
     ap.add_argument("--val_jsonl", default="zeroth_dataset/validation.jsonl")
-    ap.add_argument("--max_val", type=int, default=500)
+    ap.add_argument("--mix", default="",
+                    help='비율 샘플링. 예: "A=5,B2=2". 주면 --sources 는 그룹=경로("A=<zeroth>,A=data_v2/kspon,B2=<폴더>")이고 '
+                         '--max_steps 가 필수다. 비우면 경로=배수 방식')
+    ap.add_argument("--val_b2_jsonl", default="", help="B2 validation (synthetic_asheard, canonical 필수). 은폐·보존율을 잰다")
+    ap.add_argument("--max_val", type=int, default=500, help="검증셋마다 상한")
     ap.add_argument("--interferer_jsonl", default="zeroth_dataset/test.jsonl",
                     help="경쟁 화자·babble 간섭 풀 = held-out Zeroth test (MUSAN speech 금지)")
     ap.add_argument("--legacy_as_g2p", action="store_true",
@@ -508,7 +654,11 @@ def parse_args():
     ap.add_argument("--logging_steps", type=int, default=50)
     ap.add_argument("--save_total_limit", type=int, default=2)
     ap.add_argument("--best_metric", default="eval_loss_ce",
-                    help="best 선택 지표 (낮을수록 좋음). 기본 디코더 CE — 앱 1단계는 디코더 출력만 쓰고, λ 가 달라도 비교된다")
+                    help="best 선택 지표 (낮을수록 좋음). B 단계는 eval_select. 기본 디코더 CE — 앱 1단계는 디코더 출력만 쓰고, λ 가 달라도 비교된다")
+    ap.add_argument("--select_cer_base", type=float, default=None,
+                    help="eval_select 의 깨끗한 발화 CER 기준. 비우면 --init_model 의 train_v2_meta.json 에서 읽는다")
+    ap.add_argument("--select_cer_margin", type=float, default=0.005)
+    ap.add_argument("--gen_max_length", type=int, default=fw.MAX_LABEL_LEN, help="평가 생성 최대 토큰")
     ap.add_argument("--early_stopping_patience", type=int, default=5)
     ap.add_argument("--num_workers", type=int, default=6)
     ap.add_argument("--seed", type=int, default=42)

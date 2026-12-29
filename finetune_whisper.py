@@ -240,13 +240,17 @@ class WhisperPhoneticDataset(torch.utils.data.Dataset):
             noise = self.augmentor._reverberate(noise)               # 잔향 섞인 비음성도
         return noise
 
+    def _longform_candidates(self, idx):
+        """이어붙일 발화 번호(첫 번째는 idx 자신, 최대 8개). train_v2.py 가 같은 소스로 제한할 때 덮어쓴다."""
+        return [(idx + k) % len(self.records) for k in range(8)]
+
     def _build_longform(self, idx):
         """idx 부터 연속 발화를 이어붙여 (audio, label) 생성. 발화 사이 짧은 무음 삽입."""
         import random
         target_sec = random.uniform(15.0, self.longform_max_sec)
-        audios, labels, total_sec, n = [], [], 0.0, len(self.records)
-        for k in range(8):                                  # 최대 8개까지 결합
-            rec = self.records[(idx + k) % n]
+        audios, labels, total_sec = [], [], 0.0
+        for k, j in enumerate(self._longform_candidates(idx)):   # 최대 8개까지 결합
+            rec = self.records[j]
             a = self._load(rec)
             # longform_window_sec: 붙이면 창(30초)을 넘는 발화는 붙이지 않는다. 기존 동작은 붙인 뒤
             # __getitem__ 에서 30초로 잘라, 오디오에 없는 말이 라벨에 남는다. 기본 None = 기존 동작.
