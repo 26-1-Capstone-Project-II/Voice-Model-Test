@@ -202,14 +202,20 @@ PYTHONNOUSERSITE=1 CUDA_VISIBLE_DEVICES=0 python train_v2.py --require_g2pk --le
     --noise_root <musan/noise> --rir_root <RIRS_NOISES/simulated_rirs> --output_dir ckpt_v2/A
 ```
 
-### Phase 4 (진행 중) — A 재학습 → B′ 단계
+### Phase 4 (진행 중) — A·T2·B2·B′ 완료 → 앱 폴백 설정·A-λ0
 
-옛 A 는 통과했지만(`docs/model-v2-train.md` §8) 체크포인트를 잃어 다시 학습한다. T2 도 다시 만들고 기준선을 다시 잰다.
+A 를 다시 학습했다(2026-12-30, `ckpt_v2/A/best`, 결과 `docs/model-v2-train.md` §9). T1 CER 0.017, T5 는 전 조건에서 current 보다 낫다.
+noise-only 환각은 앱과 같은 디코딩(첫 토큰 종료 허용)에서 0% 다. `eval_v2.py` 는 종료 허용(앱)과 종료 금지(옛 기준)를 함께 내고, **판정은 종료 허용으로 한다.**
+새 T2(401개)와 기준선도 끝났다(2026-12-31): 디코더 L2 은폐 A 21.0%·current 23.1%, 보존 A 39.5%·current 38.6%.
+B′ 도 끝났다(2026-12-31, 결과 `docs/model-v2-train.md` §10). **최종은 `ckpt_v2/Bp/step10000` + 압축률 폴백이고 판정을 모두 통과했다**: L2 은폐 8.8%·보존 62.4%, T1 CER 0.015.
+`ckpt_v2/Bp/best`(5,000스텝)는 T5 babble 이 미충족이라 쓰지 않는다. 선택 기준은 그 결과를 본 뒤에 바꿨다(§10-5).
+**앱에서 폴백을 켜야 이 값이 나온다**(지금은 꺼져 있다. 설정은 `docs/model-v2-eval.md` §6). 평가도 `eval_v2.py --fallback` 으로 잰다.
+남은 것: 앱 폴백 설정과 기기 확인, T2 50개 청취(라벨 노이즈), A-λ0 대조군(나중에).
 결정·절차·판정 기준은 `docs/model-v2-b-plan.md` 를 먼저 읽는다. AI Hub 71469(B1)는 보류다.
 
 - B 단계 옵션: `--mix "A=5,B2=2"`(이때 `--sources` 는 그룹=경로, `--max_steps` 필수), `--val_b2_jsonl`, `--best_metric eval_select`.
-- best 는 B2 validation 의 디코더 **보존율**이 가장 높은 체크포인트다(은폐율 아님, 2026-12-29 결정). CER 기준은 `--init_model` 의 `train_v2_meta.json` 에서 읽는다. 숫자를 코드에 적지 않는다.
-- 옛 T2 의 수치(은폐 21.2%·23.1% 등)를 새 T2 의 수치와 직접 비교하지 않는다.
+- `train_v2.py` 의 best 는 B2 validation 의 디코더 **보존율**이 가장 높은 체크포인트다(은폐율 아님, 2026-12-29 결정). 최종 선택은 폴백을 켜고 다시 본다(`docs/model-v2-b-plan.md` Q4 개정). CER 기준은 `--init_model` 의 `train_v2_meta.json` 에서 읽는다. 숫자를 코드에 적지 않는다.
+- 옛 T2 의 수치(은폐 A 21.2% 등)를 새 T2 의 수치와 직접 비교하지 않는다.
 
 ```bash
 python test_train_v2.py              # 샘플러·라벨 분기·검증 지표·Trainer 배선 (CPU, 약 10초)
