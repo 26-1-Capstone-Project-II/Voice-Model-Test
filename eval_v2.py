@@ -16,6 +16,9 @@ eval_v2.py — model-v2 평가 도구 (Phase 1 기준선, 이후 모든 학습�
     모델 간·재실행 간·표본 수가 달라도 같은 발화에는 같은 오디오가 들어간다.
   - Whisper 디코딩은 diagnose_farfield_baseline.GreedyDecoder(neutral=True) = 앱 일치 디코딩
     (greedy, temperature 0, repetition_penalty=1.0, no_repeat_ngram_size=0, ko/transcribe).
+    단 첫 토큰 종료(EOT)는 옛 기록과 비교하려고 막아 둔다. 앱은 막지 않으므로(suppressBlank=false),
+    종료를 허용했을 때의 noise-only 환각과 빈 출력이 되는 발화 수를 같은 생성에서 함께 잰다(docs/model-v2-eval.md §6).
+  - --fallback: 같은 말을 끝없이 반복한 출력(토큰 압축률 > 2.4)만 온도를 올려 다시 푼다. WhisperKit 의 압축률 폴백과 같다.
 
 실행(학습 서버): docs/model-v2-eval.md §7
 출력: results_v2/eval/<run_name>/{results.json, summary.md, rows/<모델>/<시험셋>__<조건>.jsonl}
@@ -308,6 +311,7 @@ class WhisperAdapter:
         elif spec.get("local"):
             raise FileNotFoundError(f"모델 폴더 없음: {path} (--model_path 로 지정)")
         self.dec = GreedyDecoder(path, device=device, neutral=True, allow_eot=False)
+        self.fallback = spec.get("fallback")                     # None 또는 {"threshold", "temperatures", "top_k", "seed"}
         gcfg = self.dec.model.generation_config
         self.info = {
             "commit_hash": getattr(self.dec.model.config, "_commit_hash", None),
@@ -319,12 +323,30 @@ class WhisperAdapter:
                 "repetition_penalty": gcfg.repetition_penalty,
                 "no_repeat_ngram_size": gcfg.no_repeat_ngram_size,
                 "begin_suppress_tokens": list(getattr(gcfg, "begin_suppress_tokens", None) or []),
+                "fallback": self.fallback,
             },
         }
 
     def __call__(self, audio):
-        text, lp = self.dec.transcribe(audio)
-        return {"text": text, "avg_logprob": _finite(lp)}
+        fb = self.fallback
+        if not fb:
+            text, lp = self.dec.transcribe(audio)
+            return {"text": text, "avg_logprob": _finite(lp), **self.dec.first_step}
+
+        def decode(temp):
+            text, lp = self.dec.transcribe(audio, temperature=temp, top_k=fb["top_k"])
+            return {"text": text, "avg_logprob": _finite(lp), "tokens": self.dec.tokens}
+
+        # 시드를 오디오로 정한다 → 실행 순서·--resume 와 무관하게 같은 발화는 같은 결과
+        torch.manual_seed(utt_seed(fb["seed"], "fallback", zlib.crc32(np.ascontiguousarray(audio).tobytes())))
+        out, first, tries, ratio = M.decode_with_fallback(decode, fb["threshold"], fb["temperatures"])
+        res = {"text": out["text"], "avg_logprob": out["avg_logprob"], **self.dec.first_step,
+               "fallback_tries": tries}
+        if tries:
+            res.update(hyp_greedy=first["text"], fallback_ratio=round(ratio, 3))
+            if not res["first_eot"]:
+                res["avg_logprob_eot"] = out["avg_logprob"]
+        return res
 
 
 class CTCAdapter:
@@ -407,6 +429,7 @@ class WhisperCTCHeadAdapter:
         return {"text": text, "avg_logprob": None}
 
 
+FALLBACK_KEYS = ("fallback_tries", "hyp_greedy", "fallback_ratio")
 ADAPTERS = {"whisper": WhisperAdapter, "ctc": CTCAdapter, "whisper_ctc": WhisperCTCHeadAdapter}
 OUTPUT_KIND = {"whisper": "syllable", "ctc": "jamo", "whisper_ctc": "syllable"}
 CTC_HEAD_PREFIX = "ctc:"
@@ -462,6 +485,7 @@ def score(rec, out, kind, merge):
         row.update(avg_logprob=out["avg_logprob"], nonhangul=M.count_nonhangul(hyp),
                    cer_e=M.edit_distance(rs, hs), cer_n=len(rs),
                    l2_e=M.edit_distance(r2, h2), l2_n=len(r2))
+        row.update({k: out[k] for k in ("first_eot", "p_eot") + FALLBACK_KEYS if k in out})
     else:
         hyp_l1 = M.l1_from_jamo(out["jamo"], merge)
         row["unmapped"] = out["unmapped"]
@@ -502,6 +526,15 @@ def aggregate(rows, kind):
         agg["nonhangul_per_ref_syllable"] = sum(r["nonhangul"] for r in ok) / tn if tn else None
         agg["avg_logprob"] = _mean([r.get("avg_logprob") for r in ok])
         agg["sites_l2"] = M.site_counts([r.get("sites_l2", []) for r in ok])
+        # 첫 토큰 종료(EOT)를 허용하면(= 앱) 빈 출력이 되는 발화. 판정이 없는 옛 rows·CTC 헤드는 None
+        judged = bool(ok) and all(r.get("first_eot") is not None for r in ok)
+        agg["eot_empty"] = sum(1 for r in ok if r["first_eot"] and r["hyp_l1"]) if judged else None
+        agg["p_eot_max"] = max(r["p_eot"] for r in ok) if judged else None
+        # 폴백(--fallback)으로 다시 푼 발화와, 끝까지 압축률이 기준을 넘은 발화. 폴백 없이 잰 rows 는 None
+        with_fb = bool(ok) and all("fallback_tries" in r for r in ok)
+        agg["fallback_n"] = sum(1 for r in ok if r["fallback_tries"]) if with_fb else None
+        agg["fallback_left"] = sum(1 for r in ok if r.get("fallback_ratio", 0) > M.FALLBACK["threshold"]) \
+            if with_fb else None
     else:
         agg["unmapped_tokens"] = sum(len(r["unmapped"]) for r in ok)
         tn = sum(r["l1_n"] for r in ok)
@@ -540,13 +573,20 @@ def run_noise_only(adapter, ctx):
         else:
             n_out, lp = len(out["jamo"]), None
         rows.append({"clip": k, "noise_file": os.path.basename(path), "hyp": out["text"],
-                     "n_out": n_out, "avg_logprob": lp})
+                     "n_out": n_out, "avg_logprob": lp,
+                     **{x: out[x] for x in ("first_eot", "p_eot", "avg_logprob_eot") + FALLBACK_KEYS if x in out}})
     return rows
 
 
 def aggregate_noise_only(rows, kind, floor):
-    """환각 정의·앱 노출은 v2_metrics.noise_only_stats (단위 테스트 있음)."""
-    return M.noise_only_stats(rows, kind, floor)
+    """환각 정의·앱 노출은 v2_metrics.noise_only_stats (단위 테스트 있음).
+    바깥 값 = 첫 토큰 종료 금지(옛 기준), eot_allowed = 종료 허용(앱 설정). 판정이 없으면 eot_allowed 는 없다."""
+    out = M.noise_only_stats(rows, kind, floor)
+    allowed = M.allow_first_eot(rows)
+    if allowed is not None:
+        out["eot_allowed"] = M.noise_only_stats(allowed, kind, floor)
+        out["p_eot_min"] = min(r["p_eot"] for r in rows)
+    return out
 
 
 # ────────────────────────────────────────────
@@ -655,6 +695,10 @@ def write_summary(path, res):
     L.append(f"- 소음: MUSAN noise `{run['noise_root']}` ({run['noise_files']}개 파일). "
              f"babble: `{run['pool_path']}` 의 발화 {run['babble_speakers']}개 등파워 합산 "
              f"(풀 {run['pool_size']}개)")
+    fb = run.get("fallback")
+    L.append("- 디코딩: greedy" + (
+        f" + 압축률 폴백(토큰 압축률 > {fb['threshold']} 이면 온도 {fb['temperatures'][0]}~{fb['temperatures'][-1]}, "
+        f"top-k {fb['top_k']} 로 다시 푼다. 앱에서 폴백을 켰을 때의 값)" if fb else " (폴백 없음)"))
     L.append(f"- L1 모음 병합: `{run['l1_merge'] or '(없음)'}` · 앱 confidenceFloor {run['confidence_floor']}")
     L.append("- 발화 단위 출력은 `rows/`. AI Hub 시험셋이 들어간 실행이면 커밋·반출 금지.\n")
 
@@ -729,6 +773,31 @@ def write_summary(path, res):
                 L.append("|---|" + "---:|" * len(cols))
                 for c in conds:
                     L.append(f"| {c} | " + " | ".join(_cell(evals, m, tid, c, key) for m in cols) + " |")
+        judged = [m for m in syl if any(evals.get(m, {}).get(tid, {}).get(c, {}).get("eot_empty") is not None
+                                        for c in conds)]
+        if judged:
+            L.append(f"\n## {tid} — 종료 허용(앱) 때 빈 출력이 되는 발화\n")
+            L.append("위 표들은 첫 토큰 종료(EOT)를 막고 잰 값이다. 앱처럼 허용하면 아래 발화만 빈 출력으로 바뀌고 "
+                     "나머지 출력은 같다. 괄호는 발화 중 가장 높은 첫 토큰 종료 확률.\n")
+            L.append("| 조건 | " + " | ".join(judged) + " |")
+            L.append("|---|" + "---:|" * len(judged))
+            for c in conds:
+                es = [evals.get(m, {}).get(tid, {}).get(c, {}) for m in judged]
+                L.append(f"| {c} | " + " | ".join(
+                    f"{e['eot_empty']}/{e['n']} ({e['p_eot_max']:.3f})" if e.get("eot_empty") is not None else "—"
+                    for e in es) + " |")
+        fell = [m for m in syl if any(evals.get(m, {}).get(tid, {}).get(c, {}).get("fallback_n") is not None
+                                      for c in conds)]
+        if fell:
+            L.append(f"\n## {tid} — 압축률 폴백으로 다시 푼 발화\n")
+            L.append("나머지 출력은 폴백이 없을 때와 같다. 괄호는 끝까지 기준을 넘어 마지막 결과를 쓴 발화.\n")
+            L.append("| 조건 | " + " | ".join(fell) + " |")
+            L.append("|---|" + "---:|" * len(fell))
+            for c in conds:
+                es = [evals.get(m, {}).get(tid, {}).get(c, {}) for m in fell]
+                L.append(f"| {c} | " + " | ".join(
+                    f"{e['fallback_n']}/{e['n']} ({e['fallback_left']})" if e.get("fallback_n") is not None else "—"
+                    for e in es) + " |")
         # 보존·은폐 (clean)
         rows_ps = []
         for m in mnames:
@@ -760,27 +829,35 @@ def write_summary(path, res):
                  "게이트 통과 = 환각 중 avgLogProb ≥ floor 인 비율. "
                  "**앱 노출 = 환각이면서 게이트를 통과한 클립 ÷ 전체** (앱 화면에 뜨는 비율). "
                  "구 정의 = 구두점 포함 2글자 이상(`diagnose_farfield_baseline.py`·Phase 0 와 비교용).\n")
-        L.append("| 모델 | 클립 | 환각률 | 환각 시 avgLogProb | 마진 | 게이트 통과 | 앱 노출 | 구 정의 환각률 |")
-        L.append("|---|---:|---:|---:|---:|---:|---:|---:|")
+        L.append("**종료 허용 = 앱 설정**(WhisperKit `suppressBlank=false`). 앱에서 보이는 값은 이 줄이다. "
+                 "종료 금지 = 첫 토큰 종료(EOT)를 막은 옛 기준으로, 2026-12-30 이전 기록과 비교할 때만 쓴다. "
+                 "'말 없음'으로 끝내려는 모델도 차선 토큰을 내므로 환각률이 부풀려진다.\n")
+        L.append("| 모델 | 디코딩 | 클립 | 환각률 | 환각 시 avgLogProb | 마진 | 게이트 통과 | 앱 노출 | 구 정의 환각률 |")
+        L.append("|---|---|---:|---:|---:|---:|---:|---:|---:|")
         tops_no = []
         for m in mnames:
             x = no.get(m)
             if x is None:
                 continue
             if x.get("status") == "실패":
-                L.append(f"| {m} | 실패: {x['reason']} | | | | | | |")
+                L.append(f"| {m} | — | 실패: {x['reason']} | | | | | | |")
                 continue
             syl_m = "margin" in x
-            L.append(f"| {m} | {x['n']} | {_f(x['halluc_rate'], True)} | "
-                     f"{_f(x.get('avg_logprob_when_halluc')) if syl_m else '해당 없음(CTC)'} | "
-                     f"{_f(x.get('margin')) if syl_m else '—'} | "
-                     f"{_f(x.get('gate_pass_rate'), True) if syl_m else '—'} | "
-                     f"{_f(x.get('app_exposed_rate'), True) if syl_m else '—'} | "
-                     f"{_f(x.get('halluc_rate_legacy'), True)} |")
-            if x.get("top_outputs"):
-                shown = " · ".join(f"`{(h[:20] + '…') if len(h) > 20 else h}` {c}" if h else f"(빈 출력) {c}"
-                                   for h, c in x["top_outputs"])
-                tops_no.append(f"- **{m}**: {shown}")
+            whisper = models.get(m, {}).get("decoding", {}).get("ctc") is None and syl_m
+            variants = [("종료 금지(옛 기준)" if whisper else "—", x)]
+            if x.get("eot_allowed"):
+                variants.insert(0, ("**종료 허용(앱)**", x["eot_allowed"]))
+            for dec, v in variants:
+                L.append(f"| {m} | {dec} | {v['n']} | {_f(v['halluc_rate'], True)} | "
+                         f"{_f(v.get('avg_logprob_when_halluc')) if syl_m else '해당 없음(CTC)'} | "
+                         f"{_f(v.get('margin')) if syl_m else '—'} | "
+                         f"{_f(v.get('gate_pass_rate'), True) if syl_m else '—'} | "
+                         f"{_f(v.get('app_exposed_rate'), True) if syl_m else '—'} | "
+                         f"{_f(v.get('halluc_rate_legacy'), True)} |")
+                if v.get("top_outputs"):
+                    shown = " · ".join(f"`{(h[:20] + '…') if len(h) > 20 else h}` {c}" if h else f"(빈 출력) {c}"
+                                       for h, c in v["top_outputs"])
+                    tops_no.append(f"- **{m}**{'' if dec == '—' else ' ' + dec.strip('*')}: {shown}")
         if tops_no:
             L.append("\n자주 나온 출력 (클립 수):\n")
             L.extend(tops_no)
@@ -895,6 +972,9 @@ def parse_args():
     ap.add_argument("--device", default=None)
     ap.add_argument("--out_root", default="results_v2/eval")
     ap.add_argument("--run_name", default=None, help="기본: 오늘 날짜(YYYYMMDD), 있으면 -2, -3 …")
+    ap.add_argument("--fallback", action="store_true",
+                    help="Whisper 출력에 앱(WhisperKit)과 같은 압축률 폴백을 적용한다 (반복 폭주 억제, docs/model-v2-eval.md §6). "
+                         "앱에서 폴백을 켰을 때만 맞는 값이다")
     ap.add_argument("--resume", action="store_true", help="같은 --run_name 의 끝난 조건은 다시 돌리지 않는다")
     ap.add_argument("--diff_runs", nargs=2, metavar=("A", "B"),
                     help="두 실행 폴더의 발화 단위 출력 비교만 하고 끝낸다")
@@ -932,6 +1012,12 @@ def main():
     prev = {}
     if args.resume and (out_dir / "results.json").exists():
         prev = json.loads((out_dir / "results.json").read_text(encoding="utf-8"))
+        if bool(prev.get("run", {}).get("args", {}).get("fallback")) != args.fallback:
+            raise SystemExit("--resume: 이전 실행과 --fallback 이 다르다. 디코딩이 섞이므로 새 --run_name 을 쓴다")
+    fallback = {**M.FALLBACK, "seed": args.seed} if args.fallback else None
+    for spec in specs.values():
+        if spec["kind"] == "whisper":                            # CTC 출력에는 폴백이 없다
+            spec["fallback"] = fallback
 
     t0 = time.time()
     res = {
@@ -943,6 +1029,7 @@ def main():
             "pool_path": args.interferer_jsonl, "pool_size": len(pool),
             "babble_speakers": args.babble_speakers, "l1_merge": args.l1_merge,
             "confidence_floor": args.confidence_floor, "noise_only_sec": args.noise_only_sec,
+            "fallback": fallback,
         },
         "models": {}, "testsets": tinfo, "evals": {}, "noise_only": {}, "top_errors": {},
         "failures": [],
@@ -1039,7 +1126,9 @@ def main():
                     res["noise_only"][name] = aggregate_noise_only(no_rows, out_kind, args.confidence_floor)
                     x = res["noise_only"][name]
                     print(f"  [{name:>13} noise-only] 환각률={_f(x['halluc_rate'], True)} "
-                          f"avgLogProb={_f(x.get('avg_logprob_when_halluc'))} 마진={_f(x.get('margin'))}")
+                          f"avgLogProb={_f(x.get('avg_logprob_when_halluc'))} 마진={_f(x.get('margin'))}"
+                          + (f" · 종료 허용(앱) 환각률={_f(x['eot_allowed']['halluc_rate'], True)}"
+                             if x.get("eot_allowed") else ""))
                 except Exception as e:                            # noqa: BLE001
                     reason = f"{type(e).__name__}: {e}"
                     res["noise_only"][name] = {"status": "실패", "reason": reason}

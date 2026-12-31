@@ -208,8 +208,13 @@ class GreedyDecoder:
             print(f"  🔓 begin_suppress EOS 해제: {bs} → {gc.begin_suppress_tokens} (첫 토큰 EOS 허용)")
 
     @torch.no_grad()
-    def transcribe(self, audio: np.ndarray):
-        """오디오(파형) → (텍스트, avg_logprob). greedy, temperature 0."""
+    def transcribe(self, audio: np.ndarray, temperature=0.0, top_k=5):
+        """오디오(파형) → (텍스트, avg_logprob). 기본은 greedy(temperature 0).
+
+        temperature > 0 이면 상위 top_k 개에서 뽑는다(앱의 폴백, eval_v2.py --fallback). 난수 시드는 부르는 쪽이 정한다.
+        self.tokens 에 특수 토큰을 뺀 출력 토큰을 남긴다. self.first_step 은 greedy 일 때만 새로 쓴다.
+        """
+        sample = {"do_sample": True, "temperature": temperature, "top_k": top_k} if temperature else {"do_sample": False}
         feats = self.processor.feature_extractor(
             audio, sampling_rate=TARGET_SR, return_tensors="pt"
         ).input_features.to(self.device)
@@ -220,12 +225,20 @@ class GreedyDecoder:
             language="ko",
             task="transcribe",
             num_beams=1,
-            do_sample=False,
             return_dict_in_generate=True,
             output_scores=True,
+            output_logits=True,
+            **sample,
         )
         seq = out.sequences
         text = self.processor.tokenizer.batch_decode(seq, skip_special_tokens=True)[0].strip()
+        self.tokens = [i for i in seq[0].tolist() if i < self.model.config.eos_token_id]
+        if temperature:
+            # 앱은 온도로 나눈 전체 softmax 확률을 쓴다(top_k 로 다시 정규화하지 않는다)
+            new = seq[0][-len(out.logits):]
+            lp = torch.stack([torch.log_softmax(x[0].float() / temperature, dim=-1)[t]
+                              for x, t in zip(out.logits, new)])
+            return text, float(lp.mean())
 
         # avgLogProb (생성 토큰 평균 로그확률) — 앱의 avgLogProb 대응
         try:
@@ -235,8 +248,26 @@ class GreedyDecoder:
             trans = trans[torch.isfinite(trans)]
             avg_lp = float(trans.mean().item()) if trans.numel() else float("nan")
         except Exception:
-            avg_lp = float("nan")
+            trans, avg_lp = None, float("nan")
+        self.first_step = self._first_step(out, trans)
         return text, avg_lp
+
+    def _first_step(self, out, trans):
+        """첫 토큰에서 종료(EOT)를 허용했다면 어떻게 됐을지. 생성을 다시 하지 않고 같은 출력에서 읽는다.
+
+        greedy 라서 이 판정만으로 EOT 허용 출력을 정확히 안다: EOT 가 1순위면 빈 출력, 아니면 지금 출력과 같다.
+        avg_logprob_eot 는 첫 토큰의 확률을 EOT 를 포함해 다시 정규화한 avgLogProb (빈 출력이면 None).
+        """
+        eot = self.model.config.eos_token_id
+        x = out.scores[0][0].float().clone()
+        tok = int(x.argmax())                                    # 실제로 고른 첫 토큰
+        x[eot] = out.logits[0][0].float()[eot].to(x.device)      # 금지되기 전의 EOT 점수를 되돌린다
+        lp = torch.log_softmax(x, dim=-1)
+        first_eot = int(lp.argmax()) == eot
+        avg = None
+        if not first_eot and trans is not None and trans.numel():
+            avg = float((trans.sum() - trans[0]).item() + lp[tok].item()) / trans.numel()
+        return {"first_eot": first_eot, "p_eot": float(lp[eot].exp()), "avg_logprob_eot": avg}
 
 
 # ────────────────────────────────────────────

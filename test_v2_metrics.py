@@ -263,6 +263,25 @@ class TestNoiseOnly(unittest.TestCase):
         s = M.noise_only_stats([_no_row("", None)], "syllable", -0.8)
         self.assertEqual(s["app_exposed_rate"], 0.0)
 
+    def test_allow_first_eot(self):
+        # 첫 토큰 종료를 허용하면: EOT 가 1순위였던 클립은 빈 출력, 나머지는 출력이 같고 확신도만 다시 정규화한 값
+        rows = [dict(_no_row("뭐지?", -0.5), first_eot=True, p_eot=0.99, avg_logprob_eot=None),
+                dict(_no_row(".", -0.3), first_eot=True, p_eot=0.98, avg_logprob_eot=None),
+                dict(_no_row("아", -0.7), first_eot=False, p_eot=0.30, avg_logprob_eot=-0.9)]
+        banned = M.noise_only_stats(rows, "syllable", -0.8)
+        self.assertEqual((banned["n_halluc"], banned["gate_pass_rate"]), (2, 1.0))
+        alt = M.allow_first_eot(rows)
+        s = M.noise_only_stats(alt, "syllable", -0.8)
+        self.assertEqual((s["n"], s["n_halluc"], s["app_exposed_rate"]), (3, 1, 0.0))
+        self.assertAlmostEqual(s["avg_logprob_when_halluc"], -0.9)
+        self.assertEqual(rows[0]["hyp"], "뭐지?")                  # 원래 행은 바꾸지 않는다
+
+    def test_allow_first_eot_needs_every_row(self):
+        # 판정이 없는 행(CTC 출력, 옛 rows)이 있으면 0% 로 적지 않고 '없음'으로 둔다
+        self.assertIsNone(M.allow_first_eot([]))
+        self.assertIsNone(M.allow_first_eot([_no_row("아", -0.5)]))
+        self.assertIsNone(M.allow_first_eot([dict(_no_row("", None), first_eot=True), _no_row("아", -0.5)]))
+
     def test_ctc_uses_mapped_jamo_count(self):
         rows = [{"hyp": "ㅏ", "n_out": 1, "avg_logprob": None},
                 {"hyp": "ㄱ ㅏ", "n_out": 2, "avg_logprob": None},
@@ -271,6 +290,44 @@ class TestNoiseOnly(unittest.TestCase):
         self.assertEqual(s["n_halluc"], 2)
         self.assertAlmostEqual(s["halluc_rate_legacy"], 1 / 3)
         self.assertNotIn("margin", s)
+
+
+class TestFallback(unittest.TestCase):
+    """앱(WhisperKit)과 같은 압축률 폴백."""
+
+    LOOP, OK_ = [11, 22, 33] * 60, list(range(1000, 1040))
+
+    def run_with(self, by_temp):
+        calls = []
+
+        def decode(temp):
+            calls.append(temp)
+            return {"tokens": by_temp.get(temp, self.LOOP), "temp": temp}
+        return calls, M.decode_with_fallback(decode, M.FALLBACK["threshold"], M.FALLBACK["temperatures"])
+
+    def test_ratio(self):
+        self.assertEqual(M.token_compression_ratio([]), 0.0)
+        self.assertLess(M.token_compression_ratio(self.OK_), M.FALLBACK["threshold"])
+        self.assertGreater(M.token_compression_ratio(self.LOOP), M.FALLBACK["threshold"])
+
+    def test_normal_output_is_decoded_once(self):
+        calls, (out, first, tries, _) = self.run_with({0.0: self.OK_})
+        self.assertEqual((calls, tries), ([0.0], 0))
+        self.assertIs(out, first)
+
+    def test_empty_output_is_kept(self):
+        self.assertEqual(self.run_with({0.0: []})[0], [0.0])        # '말 없음' 을 다시 풀지 않는다
+
+    def test_stops_at_first_good_temperature(self):
+        calls, (out, first, tries, ratio) = self.run_with({0.4: self.OK_})
+        self.assertEqual((calls, tries), ([0.0, 0.2, 0.4], 2))
+        self.assertEqual((out["temp"], first["temp"]), (0.4, 0.0))
+        self.assertLessEqual(ratio, M.FALLBACK["threshold"])
+
+    def test_keeps_last_result_when_all_loop(self):
+        calls, (out, _, tries, ratio) = self.run_with({})
+        self.assertEqual((calls, tries, out["temp"]), ([0.0, 0.2, 0.4, 0.6, 0.8, 1.0], 5, 1.0))
+        self.assertGreater(ratio, M.FALLBACK["threshold"])
 
 
 if __name__ == "__main__":

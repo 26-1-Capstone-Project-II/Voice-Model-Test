@@ -29,7 +29,9 @@ docs/model-v2-plan.md §1 의 지표를 계산한다. 편집 PC 에서도 단위
     인정한다. 출력이 통째로 빠진 경우가 "보존"으로 잡히지 않게 하기 위해서다.
 """
 
+import struct
 import unicodedata
+import zlib
 from collections import Counter
 
 from jamo_utils import CHOSUNG, JUNGSUNG, JONGSUNG, COMPOUND_JONGSUNG, decompose
@@ -369,6 +371,53 @@ def count_letters(text):
 
 def _mean_or_none(xs):
     return sum(xs) / len(xs) if xs else None
+
+
+# 앱(WhisperKit 0.18) DecodingOptions 의 기본값: compressionRatioThreshold, temperatureIncrementOnFallback × 5회, topK
+FALLBACK = {"threshold": 2.4, "temperatures": (0.2, 0.4, 0.6, 0.8, 1.0), "top_k": 5}
+
+
+def token_compression_ratio(token_ids):
+    """토큰 번호 열의 압축률 = 원래 크기 ÷ 압축 크기. 같은 말이 반복될수록 크다.
+
+    WhisperKit 의 TextUtilities.compressionRatio(of: [Int]) 와 같은 계산이다: Int32 로 늘어놓고 헤더 없는
+    deflate(Apple .zlib, 레벨 5)로 압축한다. 특수 토큰은 부르는 쪽에서 뺀다. openai-whisper 의 글자 기준과 다르다.
+    빈 열은 0 (폴백하지 않음). 앱이 빈 열을 어떻게 처리하는지는 기기에서 확인하지 못했다.
+    """
+    ids = list(token_ids)
+    if not ids:
+        return 0.0
+    data = struct.pack(f"<{len(ids)}i", *ids)
+    z = zlib.compressobj(5, zlib.DEFLATED, -15)
+    return len(data) / len(z.compress(data) + z.flush())
+
+
+def decode_with_fallback(decode, threshold, temperatures):
+    """decode(온도) → {"tokens": [...], ...}. 온도 0 으로 먼저 풀고, 압축률이 threshold 를 넘으면 온도를 올려 다시 푼다.
+
+    WhisperKit 처럼 끝까지 넘으면 마지막 결과를 쓴다. 반환: (쓸 결과, 온도 0 결과, 다시 푼 횟수, 쓸 결과의 압축률).
+    """
+    first = out = decode(0.0)
+    ratio, tries = token_compression_ratio(out["tokens"]), 0
+    for temp in temperatures:
+        if ratio <= threshold:
+            break
+        out, tries = decode(temp), tries + 1
+        ratio = token_compression_ratio(out["tokens"])
+    return out, first, tries, ratio
+
+
+def allow_first_eot(rows):
+    """소음만 클립의 행을 '첫 토큰에서 종료(EOT) 허용' 디코딩의 행으로 바꾼다.
+
+    Whisper 생성 설정의 begin_suppress_tokens 는 첫 토큰 EOT 를 막는다. 그러면 '말 없음'으로 끝내려는 모델도
+    차선 토큰을 낸다. 앱(WhisperKit, suppressBlank=false)은 막지 않는다. greedy 라서 EOT 가 1순위였으면(first_eot)
+    빈 출력이고, 아니면 출력이 같다. 판정이 없는 행(CTC 출력, 이 기능 이전의 rows)이 하나라도 있으면 None.
+    """
+    if not rows or any(r.get("first_eot") is None for r in rows):
+        return None
+    return [dict(r, hyp="", n_out=0, avg_logprob=None) if r["first_eot"]
+            else dict(r, avg_logprob=r.get("avg_logprob_eot")) for r in rows]
 
 
 def noise_only_stats(rows, kind, floor, top=5):

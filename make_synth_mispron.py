@@ -721,7 +721,8 @@ def main():
             meta["split_check"] = {"ok": False, "error": str(e)}
         meta["outputs"] = {"text_plan": str(out_dir / "text_plan.jsonl")}
     else:
-        engines = {"train": train_engines, "test": eval_engines}
+        # 실제로 합성할 분할의 엔진만 불러온다(B2 만 만들 때 T2 의 gcloud 키가 필요 없게)
+        engines = {"train": train_engines if "train" in make else [], "test": eval_engines if "test" in make else []}
         rows, outcomes, dropped, reservoir, seg_samples, usage = run_synthesis(
             items, args, cfg, engines, out_dir, merge, flt, ctx)
         meta["tts_usage_chars"] = usage

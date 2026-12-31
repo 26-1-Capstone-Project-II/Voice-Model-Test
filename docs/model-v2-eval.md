@@ -24,7 +24,7 @@
 | JER-L1 | 위치 없는 자모 열의 편집 거리 ÷ 참조 길이 | 모든 모델 |
 | 보존율·은폐율·오인식률 | §3. 기대 발음(`canonical`)과 정답(`label`)이 다른 자리에서만 | L1: 모든 모델, L2: 음절 모델 |
 | 소음 조건 JER | 위 지표를 T5 조건(§4)에서 다시 잼 | 모든 모델 |
-| noise-only 환각 | 소음만 8초 넣었을 때 글자를 하나라도 낸 비율(구두점만 낸 클립 제외), 환각 시 avgLogProb, 앱 `confidenceFloor`(−0.8) 대비 마진, 앱 노출(환각이면서 게이트 통과 ÷ 전체). 구 정의(구두점 포함 2글자 이상)도 비교용으로 함께 낸다 | 확신도는 Whisper 만 |
+| noise-only 환각 | 소음만 8초 넣었을 때 글자를 하나라도 낸 비율(구두점만 낸 클립 제외), 환각 시 avgLogProb, 앱 `confidenceFloor`(−0.8) 대비 마진, 앱 노출(환각이면서 게이트 통과 ÷ 전체). **첫 토큰 종료 허용(앱)과 금지(옛 기준)를 함께 낸다(§6).** 구 정의(구두점 포함 2글자 이상)도 비교용으로 함께 낸다 | 확신도는 Whisper 만 |
 
 - 오류율은 말뭉치 단위(전체 편집 거리 ÷ 전체 참조 길이)다. 발화 평균은 `results.json` 의 `*_macro`.
 - 정규화: NFC 후 한글 음절만 남긴다(공백·구두점·숫자·영문 제거). 버린 양은 요약 표의 "버린 출력/참조" 열.
@@ -157,10 +157,32 @@ Whisper 는 `diagnose_farfield_baseline.GreedyDecoder(neutral=True)` 를 그대�
 
 - greedy(`num_beams=1`, `do_sample=False`, temperature 0), `language="ko"`, `task="transcribe"`, `max_new_tokens=256`
 - `repetition_penalty=1.0`, `no_repeat_ngram_size=0` (앱 WhisperKit 은 HF 반복 억제를 쓰지 않는다)
-- `begin_suppress_tokens` 는 모델 설정 그대로(첫 토큰 EOS 금지 유지 — noise-only 환각을 앱과 같게 재현)
+- `begin_suppress_tokens` 는 모델 설정 그대로다(첫 토큰 종료 금지). **이 점은 앱과 다르다.** 앱은 `suppressBlank: false` 라 막지 않는다.
+  2026-12-30 이전 기록과 비교할 수 있게 기본 출력은 그대로 두고, 종료를 허용했을 때의 값을 함께 낸다
 - avgLogProb = 생성 토큰 로그확률 평균(앱 `avgLogProb` 대응)
 
-WhisperKit 의 온도 폴백·압축비 검사 같은 앱 쪽 설정은 이 리포에서 확인할 수 없어 반영하지 않았다.
+**첫 토큰 종료 허용(앱) 값.** 종료를 막으면 '말 없음'으로 끝내려는 모델도 차선 토큰을 낸다. 그래서 noise-only 환각률이 부풀려지고,
+차선 토큰이 `.` 인지 글자인지에 따라 크게 흔들린다(새 A 86.5%, 종료 허용 0%. `model-v2-train.md` §9-3).
+- greedy 라서 생성을 다시 하지 않는다. 첫 토큰의 원래 점수에서 종료가 1순위면 빈 출력, 아니면 출력이 같다.
+- 요약에는 noise-only 표의 "종료 허용(앱)" 줄과, 말소리 발화 중 빈 출력으로 바뀌는 개수 표가 나온다.
+- CTC 출력과 이 기능 이전의 `rows/` 에는 판정이 없어 종료 금지 값만 나온다.
+
+**앱 설정 (On-Voice `WhisperPhoneticTranscriptionService.swift`, 2026-12-30 확인, WhisperKit 0.18.0):** temperature 0, 온도 폴백 0회,
+압축비·logProb·noSpeech 임계값 없음, `withoutTimestamps`, `sampleLength` 256, `suppressBlank: false`, VAD 청크 분할.
+VAD 분할과 입력 음량 정규화는 이 평가에 반영하지 않았다.
+
+**압축률 폴백 (`--fallback`, 2026-12-31 추가).** 배경 말소리가 크면 같은 말을 끝없이 반복하는 출력이 가끔 나온다(`model-v2-train.md` §10-4).
+`--fallback` 은 그런 출력만 온도를 올려 다시 푼다. 나머지 출력은 폴백이 없을 때와 같다.
+- WhisperKit 0.18.0 의 폴백과 같은 규칙이다(공개 소스 `TranscribeTask.swift`·`TextUtilities.swift` 로 확인). 출력 토큰 번호(Int32)를 헤더 없는 deflate 로
+  압축한 비율이 2.4 를 넘으면 온도 0.2 → 1.0(0.2씩 5회), 상위 5개 추출로 다시 풀고, 끝까지 넘으면 마지막 결과를 쓴다.
+- openai-whisper 는 글자로 압축률을 잰다. 검증 자료 출력 14,355개에서 글자 기준 2.4 가 잡은 21개를 토큰 기준 2.4 도 모두 잡았고 1개를 더 잡았다.
+  정상 라벨 55,394개 중 토큰 기준을 넘는 것은 11개(0.02%)다.
+- 추출에 난수를 쓴다. 시드는 (실행 시드, 오디오)로 정하므로 같은 명령은 같은 결과를 낸다. 앱은 시드를 고정하지 않으므로 판정 때는 시드를 바꿔 5번 평균한다.
+- `rows/` 에 `fallback_tries`(다시 푼 횟수), `hyp_greedy`(폴백 전 출력), `fallback_ratio` 가 남고, 요약에 조건별 개수가 나온다.
+- **지금 앱은 폴백이 꺼져 있다.** `--fallback` 값은 앱에서 아래처럼 켰을 때만 맞는다: `temperatureFallbackCount: 5`, `temperatureIncrementOnFallback: 0.2`,
+  `topK: 5`, `compressionRatioThreshold: 2.4` (나머지 임계값은 지금처럼 `nil`).
+- 기기에서 확인할 것: ① 빈 출력('말 없음')을 앱이 다시 풀지 않는지. WhisperKit 은 압축에 실패하면 압축률을 무한대로 본다.
+  ② 폴백이 걸린 발화의 지연(최대 6번 푼다).
 
 ---
 
@@ -186,6 +208,10 @@ RUN=20261130
 
 # 기준선 (tmux 안에서)
 PYTHONNOUSERSITE=1 CUDA_VISIBLE_DEVICES=0 python eval_v2.py --run_name $RUN \
+    --noise_root $NOISE --model_path current=$CUR
+
+# 앱에서 압축률 폴백을 켰을 때의 값 (§6). 폴백 없는 실행과 --resume 으로 섞을 수 없다
+PYTHONNOUSERSITE=1 CUDA_VISIBLE_DEVICES=0 python eval_v2.py --run_name ${RUN}-fb --fallback \
     --noise_root $NOISE --model_path current=$CUR
 
 # 재현성: 본 실행이 끝난 뒤(nvidia-smi 로 확인) 같은 GPU 에서 일부만 다시 돌려 출력 비교
@@ -265,6 +291,8 @@ MUSAN 소음만 8초씩 50클립 넣었다. 표의 열은 이렇게 센다.
 - **게이트 통과:** 환각 중 avgLogProb ≥ −0.8 이라 앱이 거르지 못하는 비율이다.
 - **앱 노출:** 환각이면서 게이트를 통과한 클립 ÷ 전체 클립이다. 앱 화면에 소음 환각이 뜨는 비율이다.
 
+**아래는 모두 첫 토큰 종료를 막은 값(옛 기준)이다. 앱은 막지 않는다(§6).** 종료를 허용하면 current 는 200클립 중 1개(0.5%), 앱 노출 0% 다(2026-12-30).
+
 이 표는 같은 `rows/` 를 `3489da0` 코드에서 `--resume` 으로 다시 집계한 값이다. 재집계 전후로 T1·T5 표가 같은 것을 확인했다.
 
 | 모델 | 환각률 | 환각 시 avgLogProb | 마진 | 게이트 통과 | **앱 노출** | 구 정의: 환각률 · avgLogProb |
@@ -338,7 +366,7 @@ T1 에서는 잴 자리가 없다. T1 은 기대 발음과 정답이 모두 G2P(
      체크포인트가 달라 같은 비교는 아니다. 현행 모델의 소음 환각은 짧아지고 확신도가 낮아졌을 뿐, 사라지지는 않았다.
 6. **whisper-small 원본(v2 출발점)은 소음 클립 전부에 글자를 낸다.** 그중 18% 는 앱 게이트를 통과한다.
    - 출력은 같은 구절 반복이나 그럴듯한 문장이다.
-   - v2 합격 판정 때는 앱 노출을 current 의 2% 와 비교한다.
+   - v2 합격 판정 때는 종료 허용(앱) 기준의 앱 노출을 current 와 비교한다(2026-12-30 변경. 전에는 종료 금지의 2% 였다).
 7. **50클립은 낮은 비율을 가르기에 거칠다.** 1/50 의 95% 신뢰구간(Clopper-Pearson)은 약 0.05%~10.6% 다.
    - v2 판정에서 앱 노출로 current 와 차이를 말하려면 `--noise_only_clips` 를 늘려야 한다.
    - 클립 시드는 클립 번호로 정해진다. 그래서 늘려도 앞 50개는 이번 실행과 같은 클립이다.
